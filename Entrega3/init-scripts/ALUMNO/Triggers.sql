@@ -30,7 +30,8 @@ EXCEPTION WHEN OTHERS THEN NULL; END;
 /
 
 CREATE TABLE Auditoria_Empleado_Salario (
-    IdAuditoria      NUMBER(10) GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    IdAuditoria      NUMBER(10) GENERATED ALWAYS AS IDENTITY
+                     CONSTRAINT pk_auditoria_salario PRIMARY KEY,
     NumEmpleado      NUMBER(10) NOT NULL,
     SalarioAnterior  NUMBER(10),
     SalarioNuevo     NUMBER(10),

@@ -75,7 +75,7 @@ END;
 /
 
 PROMPT ============================================================
-PROMPT Estado de las MVs (STALENESS = NEVER tras el refresco) y contenido
+PROMPT Estado de las MVs (STALENESS = FRESH tras el refresco) y contenido
 PROMPT ============================================================
 SELECT mview_name, staleness, last_refresh_type, last_refresh_date
 FROM user_mviews

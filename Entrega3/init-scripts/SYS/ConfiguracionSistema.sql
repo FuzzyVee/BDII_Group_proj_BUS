@@ -15,8 +15,12 @@ SET ECHO ON;
 SET FEEDBACK ON;
 SET SERVEROUTPUT ON;
 
+ALTER SESSION SET CONTAINER = CDB$ROOT;
+
 ALTER SYSTEM SET db_recovery_file_dest_size = 10G;
-ALTER SYSTEM SET db_recovery_file_dest = '/u01/app/oracle/fast_recovery_area';
+-- ALTER SYSTEM SET db_recovery_file_dest = '/u01/app/oracle/fast_recovery_area';
+    
+ALTER SESSION SET CONTAINER = BDII;
 
 PROMPT ============================================================
 PROMPT Parametros de destino de recuperacion configurados

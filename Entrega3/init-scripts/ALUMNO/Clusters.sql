@@ -135,7 +135,7 @@ SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
 PROMPT ============================================================
 PROMPT Clusters creados y tablas que los usan
 PROMPT ============================================================
-SELECT cluster_name, tablespace_name, status
+SELECT cluster_name, tablespace_name
 FROM user_clusters
 WHERE cluster_name IN ('CL_RUTA_PASA', 'CL_EMPLEADO_SUB')
 ORDER BY cluster_name;

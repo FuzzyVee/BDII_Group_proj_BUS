@@ -23,6 +23,8 @@ SET ECHO ON;
 SET FEEDBACK ON;
 SET SERVEROUTPUT ON;
 SET LINESIZE 200;
+ALTER SESSION SET CONTAINER = CDB$ROOT;
+
 
 PROMPT ============================================================
 PROMPT ENTREGA 3 - orden de ejecucion

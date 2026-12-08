@@ -10,6 +10,7 @@ adecuado**, agrupado en su carpeta.
 ```
 init-scripts/
 ├── Main.sql                        ← índice: comprueba sesión e indica el lanzador
+├── P3_BDII5_BUS.sql                ← script único autosuficiente (sin @@): ALUMNO completo
 ├── SYS/
 │   ├── Main_SYS.sql                ← lanzador SYS: tablespaces → privilegios → sistema
 │   ├── TableSpaces.sql             ← CREATE TABLESPACE ts_bus_* (ET2)
@@ -40,6 +41,24 @@ Desde dentro de cada subcarpeta, lo mismo con `@@Main_SYS.sql` /
 `@@Main_ALUMNO.sql`. Ningún script lleva contraseñas embebidas: hay que
 conectarse primero como el usuario indicado (el `Main` de cada usuario
 imprime el `SESSION_USER` para comprobarlo).
+
+### Ejecución autosuficiente (sin `@@`)
+
+`P3_BDII5_BUS.sql` es el mismo flujo que `ALUMNO/Main_ALUMNO.sql` concatenado
+en **un único fichero**, sin includes: `BUS → Alters → Inserts → Indices →
+Clusters → VistasMaterializadas → Triggers → Verificacion`. Sirve para
+clientes que no resuelven `@@` (hojas SQL de SQL Developer, DBeaver, etc.):
+
+```
+-- conectado como ALUMNO en la PDB BDII
+@P3_BDII5_BUS.sql
+```
+
+Se puede ejecutar **dos veces seguidas** sin limpieza manual: la cabecera de
+`BUS.sql` elimina también los objetos ET3 de una ejecución anterior (MVs,
+réplicas `_CL`, clusters, tabla de auditoría) antes de soltar las tablas base.
+Si se modifica alguno de los scripts de `ALUMNO/`, hay que regenerarlo
+concatenándolos en ese mismo orden.
 
 ## Decisiones de organización (qué cambió respecto a ET2)
 

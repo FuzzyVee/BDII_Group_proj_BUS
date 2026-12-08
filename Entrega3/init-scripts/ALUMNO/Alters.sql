@@ -68,6 +68,8 @@ PROMPT ============================================================
 SELECT table_name, constraint_name, constraint_type
 FROM user_constraints
 WHERE constraint_name LIKE 'SYS_C%'
+  -- Los NOT NULL siempre los nombra Oracle (SYS_C%): no son nombres pendientes.
+  AND NOT (constraint_type = 'C' AND search_condition_vc LIKE '%IS NOT NULL')
 ORDER BY table_name;
 
 COMMIT;

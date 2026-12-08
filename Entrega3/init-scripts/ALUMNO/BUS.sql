@@ -38,9 +38,52 @@ BEGIN
     FOR r IN (
         SELECT view_name
         FROM user_views
-        WHERE view_name IN ('V_RESUMEN_VIAJES_BUS', 'V_PASAJEROS', 'V_PASAJEROS_ACTIVOS')
+        WHERE view_name IN ('V_RESUMEN_VIAJES_BUS', 'V_PASAJEROS', 'V_PASAJEROS_ACTIVOS', 'V_PASAJERO_COMPLETA')
     ) LOOP
         EXECUTE IMMEDIATE 'DROP VIEW ' || r.view_name;
+    END LOOP;
+END;
+/
+
+-- -------------------------------------------------------------------------------------------
+-- 0b. LIMPIEZA DE OBJETOS ET3 (P3/P4)
+-- Necesario para que el script pueda ejecutarse dos veces seguidas: las MVs
+-- dependen de las tablas base y las replicas _CL de los clusters, asi que se
+-- eliminan ANTES que las tablas del bloque 0.
+-- -------------------------------------------------------------------------------------------
+BEGIN
+    FOR r IN (
+        SELECT mview_name
+        FROM user_mviews
+        WHERE mview_name IN ('MV_RESUMEN_VIAJES_BUS_P3', 'MV_VIAJES_POR_MES')
+    ) LOOP
+        EXECUTE IMMEDIATE 'DROP MATERIALIZED VIEW ' || r.mview_name;
+    END LOOP;
+END;
+/
+
+BEGIN
+    FOR r IN (
+        SELECT table_name
+        FROM user_tables
+        WHERE table_name IN (
+            'RUTA_CL', 'RUTA_PASAPOR_ESTACION_CL',
+            'EMPLEADO_CL', 'CONDUCTOR_CL', 'MECANICO_CL',
+            'AUDITORIA_EMPLEADO_SALARIO'
+        )
+    ) LOOP
+        EXECUTE IMMEDIATE 'DROP TABLE ' || r.table_name || ' CASCADE CONSTRAINTS PURGE';
+    END LOOP;
+END;
+/
+
+BEGIN
+    FOR r IN (
+        SELECT cluster_name
+        FROM user_clusters
+        WHERE cluster_name IN ('CL_RUTA_PASA', 'CL_EMPLEADO_SUB')
+    ) LOOP
+        EXECUTE IMMEDIATE 'DROP CLUSTER ' || r.cluster_name || ' INCLUDING TABLES';
     END LOOP;
 END;
 /

@@ -33,7 +33,7 @@ ORDER BY index_name;
 PROMPT ============================================================
 PROMPT Clusters de analisis y sus tablas
 PROMPT ============================================================
-SELECT cluster_name, status FROM user_clusters
+SELECT cluster_name FROM user_clusters
 WHERE cluster_name IN ('CL_RUTA_PASA', 'CL_EMPLEADO_SUB');
 
 SELECT table_name, cluster_name
@@ -42,7 +42,7 @@ WHERE cluster_name IS NOT NULL
 ORDER BY table_name;
 
 PROMPT ============================================================
-PROMPT Vistas materializadas (STALENESS debe ser NEVER)
+PROMPT Vistas materializadas (STALENESS debe ser FRESH)
 PROMPT ============================================================
 SELECT mview_name, staleness, last_refresh_date
 FROM user_mviews
@@ -62,6 +62,8 @@ PROMPT ============================================================
 SELECT table_name, constraint_name, constraint_type
 FROM user_constraints
 WHERE constraint_name LIKE 'SYS_C%'
+  -- Los NOT NULL siempre los nombra Oracle (SYS_C%): no son nombres pendientes.
+  AND NOT (constraint_type = 'C' AND search_condition_vc LIKE '%IS NOT NULL')
 ORDER BY table_name;
 
 PROMPT ============================================================

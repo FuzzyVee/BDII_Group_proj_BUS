@@ -318,7 +318,7 @@ SELECT index_name, table_name, tablespace_name, status
 FROM user_indexes
 ORDER BY table_name, index_name;
 
-SELECT table_name, partition_name, tablespace_name, status
+SELECT table_name, partition_name, tablespace_name
 FROM user_tab_partitions
 WHERE table_name = 'VIAJE_PARTICIONADO'
 ORDER BY partition_position;

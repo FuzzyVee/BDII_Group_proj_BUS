@@ -33,7 +33,8 @@ CREATE INDEX idx_p3_viaje_bus_fecha
     ON Viaje(Matricula, FechaHoraSalida)
     TABLESPACE ts_bus_indices;
 
-DBMS_STATS.GATHER_INDEX_STATS('ALUMNO', 'IDX_P3_VIAJE_BUS_FECHA');
+BEGIN DBMS_STATS.GATHER_INDEX_STATS(USER, 'IDX_P3_VIAJE_BUS_FECHA'); END;
+/
 
 EXPLAIN PLAN FOR
 SELECT IdViaje, Matricula, FechaHoraSalida
@@ -55,7 +56,8 @@ CREATE INDEX idx_p3_pasajero_nombre_up
     ON Pasajero(UPPER(Nombre), UPPER(Apellidos))
     TABLESPACE ts_bus_indices;
 
-DBMS_STATS.GATHER_INDEX_STATS('ALUMNO', 'IDX_P3_PASJERO_NOMBRE_UP');
+BEGIN DBMS_STATS.GATHER_INDEX_STATS(USER, 'IDX_P3_PASAJERO_NOMBRE_UP'); END;
+/
 
 EXPLAIN PLAN FOR
 SELECT IdCliente, Nombre, Apellidos
@@ -76,7 +78,8 @@ CREATE INDEX idx_p3_doc_emp_tipo
     ON Documento_Empleado(NumEmpleado, TipoDocumento)
     TABLESPACE ts_bus_indices;
 
-DBMS_STATS.GATHER_INDEX_STATS('ALUMNO', 'IDX_P3_DOC_EMP_TIPO');
+BEGIN DBMS_STATS.GATHER_INDEX_STATS(USER, 'IDX_P3_DOC_EMP_TIPO'); END;
+/
 
 EXPLAIN PLAN FOR
 SELECT IdDocumento, NombreFichero
@@ -99,7 +102,8 @@ CREATE INDEX idx_p3_bus_estado
     ON Bus(Estado)
     TABLESPACE ts_bus_indices;
 
-DBMS_STATS.GATHER_INDEX_STATS('ALUMNO', 'IDX_P3_BUS_ESTADO');
+BEGIN DBMS_STATS.GATHER_INDEX_STATS(USER, 'IDX_P3_BUS_ESTADO'); END;
+/
 
 EXPLAIN PLAN FOR
 SELECT Matricula, Estado FROM Bus WHERE Estado = 'OPERATIVO';
