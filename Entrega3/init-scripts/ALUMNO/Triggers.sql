@@ -99,11 +99,36 @@ END;
 /
 
 PROMPT ============================================================
+PROMPT T3 - Validacion de regla de negocio: solo buses operativos
+PROMPT ============================================================
+-- Regla con logica adicional a las restricciones declarativas: un viaje solo
+-- puede asignarse a un bus en estado OPERATIVO. La FK garantiza que el bus
+-- existe; el trigger valida ademas su estado y devuelve un error propio.
+CREATE OR REPLACE TRIGGER trg_p4_validar_viaje
+BEFORE INSERT ON Viaje
+FOR EACH ROW
+DECLARE
+    v_estado Bus.Estado%TYPE;
+BEGIN
+    SELECT Estado INTO v_estado FROM Bus WHERE Matricula = :NEW.Matricula;
+
+    IF v_estado <> 'OPERATIVO' THEN
+        RAISE_APPLICATION_ERROR(-20030,
+            'El bus ' || :NEW.Matricula || ' no esta operativo (' || v_estado || ')');
+    END IF;
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        RAISE_APPLICATION_ERROR(-20031,
+            'El bus ' || :NEW.Matricula || ' no existe');
+END;
+/
+
+PROMPT ============================================================
 PROMPT Triggers ET3 creados y estado (deben estar ENABLED)
 PROMPT ============================================================
 SELECT trigger_name, table_name, triggering_event, status
 FROM user_triggers
-WHERE trigger_name LIKE 'TRG_P3%'
+WHERE trigger_name LIKE 'TRG_P3%' OR trigger_name LIKE 'TRG_P4%'
 ORDER BY trigger_name;
 
 COMMIT;

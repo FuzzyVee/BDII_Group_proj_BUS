@@ -176,11 +176,6 @@ INSERT INTO Billete (CodBillete, Matricula_Bus) VALUES (9002, '5678-DEF');
 
 -- -------------------------------------------------------------------------------------------
 -- VOLUMEN PARA EL ANALISIS P3
--- El enunciado exige "al menos una tabla de detalle utilizada en el analisis
--- con 10.000 filas". Se cargan 10.000 viajes extra en Viaje (tabla de detalle
--- de la ficha I1) de forma REPETIBLE: mismo INSERT..SELECT determinista en
--- cada reconstruccion de la carga (2 buses alternos, fechas repartidas entre
--- 2025 y 2026 para poder filtrar pocas o muchas filas).
 -- -------------------------------------------------------------------------------------------
 INSERT INTO Viaje (Matricula, IdRuta, FechaHoraSalida)
 SELECT CASE WHEN MOD(LEVEL, 2) = 0 THEN '1234-ABC' ELSE '5678-DEF' END,
@@ -374,5 +369,16 @@ SELECT segment_name, segment_type, tablespace_name, bytes, blocks, extents
 FROM user_segments
 WHERE tablespace_name = 'TS_BUS_BLOB'
 ORDER BY segment_name;
+
+-- -------------------------------------------------------------------------------------------
+-- ESTADISTICAS TRAS LA CARGA (enunciado P3)
+-- Sin estadisticas el optimizador no estima bien y no puede compararse el
+-- antes/despues de los indices. Se recogen tablas, indices y columnas.
+-- -------------------------------------------------------------------------------------------
+PROMPT Estadisticas del esquema tras la carga (DBMS_STATS)
+BEGIN
+    DBMS_STATS.GATHER_SCHEMA_STATS(USER, cascade => TRUE);
+END;
+/
 
 COMMIT;

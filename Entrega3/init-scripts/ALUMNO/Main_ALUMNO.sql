@@ -7,19 +7,20 @@
 --
 -- REQUISITO PREVIO (una sola vez, como SYS): ../SYS/Main_SYS.sql
 --   (crea los tablespaces ts_bus_* y da privilegios/cuotas a ALUMNO).
--- Sin ese paso, BUS.sql falla al crear objetos en ts_bus_*.
 --
 -- Orden de ejecucion (todo el trabajo propio de la entrega es de ALUMNO):
 --   1) @@BUS.sql                    -- esquema ET2: tablas, indices base,
---                                      -- vistas v_*, triggers de disjuncion
+--                                      -- vistas, triggers de disjuncion
 --   2) @@Alters.sql                 -- renombra restricciones SYS_C% que queden
---   3) @@Inserts.sql                -- carga de datos, pruebas negativas,
---                                      -- MOVE/REBUILD y particionado (ET2)
---   4) @@Indices.sql                -- ET3/P3: indices candidatos + planes
---   5) @@Clusters.sql               -- ET3/P3: clusters de analisis
---   6) @@VistasMaterializadas.sql   -- ET3/P3: MVs + REFRESH final
---   7) @@Triggers.sql               -- ET3/P4: auditoria + INSTEAD OF
---   8) @@Verificacion.sql           -- diccionario: estado de todo lo anterior
+--   3) @@Inserts.sql                -- carga de datos (10.000 filas en Viaje),
+--                                      -- pruebas negativas, MOVE/REBUILD,
+--                                      -- particionado y estadisticas
+--   4) @@Indices.sql                -- P3: las 4 fichas de indices B+
+--   5) @@Clusters.sql               -- P3: clusters de analisis (2 fichas)
+--   6) @@VistasMaterializadas.sql   -- P3: MVs (2 fichas), pruebas y refrescos
+--   7) @@Triggers.sql               -- P4: triggers de auditoria, vista e INSERT
+--   8) @@P4_Procesos.sql            -- P4: 6 procesos y 6 cursores + pruebas
+--   9) @@Verificacion.sql           -- diccionario: estado de todo lo anterior
 --
 -- NO se lanzan desde aqui (son manuales/opcionales):
 --   @@erase.sql   -- limpieza total del esquema; BUS.sql ya es reejecutable
@@ -41,42 +42,47 @@ SELECT SYS_CONTEXT('USERENV', 'SESSION_USER') AS usuario,
 FROM dual;
 
 PROMPT ============================================================
-PROMPT 1/8 - Esquema base (BUS.sql)
+PROMPT 1/9 - Esquema base (BUS.sql)
 PROMPT ============================================================
 @@BUS.sql
 
 PROMPT ============================================================
-PROMPT 2/8 - Normalizacion de restricciones (Alters.sql)
+PROMPT 2/9 - Normalizacion de restricciones (Alters.sql)
 PROMPT ============================================================
 @@Alters.sql
 
 PROMPT ============================================================
-PROMPT 3/8 - Carga de datos y pruebas ET2 (Inserts.sql)
+PROMPT 3/9 - Carga de datos y pruebas ET2 (Inserts.sql)
 PROMPT ============================================================
 @@Inserts.sql
 
 PROMPT ============================================================
-PROMPT 4/8 - Optimizacion P3: indices candidatos (Indices.sql)
+PROMPT 4/9 - Optimizacion P3: indices (Indices.sql)
 PROMPT ============================================================
 @@Indices.sql
 
 PROMPT ============================================================
-PROMPT 5/8 - Optimizacion P3: clusters (Clusters.sql)
+PROMPT 5/9 - Optimizacion P3: clusters (Clusters.sql)
 PROMPT ============================================================
 @@Clusters.sql
 
 PROMPT ============================================================
-PROMPT 6/8 - Optimizacion P3: vistas materializadas (VistasMaterializadas.sql)
+PROMPT 6/9 - Optimizacion P3: vistas materializadas (VistasMaterializadas.sql)
 PROMPT ============================================================
 @@VistasMaterializadas.sql
 
 PROMPT ============================================================
-PROMPT 7/8 - Triggers ET3/P4 (Triggers.sql)
+PROMPT 7/9 - Triggers ET3/P4 (Triggers.sql)
 PROMPT ============================================================
 @@Triggers.sql
 
 PROMPT ============================================================
-PROMPT 8/8 - Verificacion final del diccionario (Verificacion.sql)
+PROMPT 8/9 - Procesos y cursores P4 (P4_Procesos.sql)
+PROMPT ============================================================
+@@P4_Procesos.sql
+
+PROMPT ============================================================
+PROMPT 9/9 - Verificacion final del diccionario (Verificacion.sql)
 PROMPT ============================================================
 @@Verificacion.sql
 

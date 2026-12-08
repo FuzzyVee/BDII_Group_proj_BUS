@@ -421,7 +421,6 @@ CREATE INDEX idx_mecanico_taller ON Mecanico(CodTaller) TABLESPACE ts_bus_indice
 CREATE INDEX idx_estacion_gasolinera ON Estacion(CodGasolinera) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_ruta_origen_destino ON Ruta(Origen_Destino) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_bus_conductor ON Bus(NumEmpleado_Conductor) TABLESPACE ts_bus_indices;
-CREATE INDEX idx_viaje_fecha ON Viaje(FechaHoraSalida) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_viaje_bus ON Viaje(Matricula) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_viaje_ruta ON Viaje(IdRuta) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_billete_bus ON Billete(Matricula_Bus) TABLESPACE ts_bus_indices;

@@ -25,6 +25,7 @@ init-scripts/
     ├── Clusters.sql                ← P3: clúster Ruta/Ruta_PasaPor y Empleado/subtipos (réplicas _CL)
     ├── VistasMaterializadas.sql    ← P3: MV resumen de viajes + MV viajes/mes, refrescadas al final
     ├── Triggers.sql                ← P4: auditoría de salario + INSTEAD OF sobre v_pasajero_completa
+    ├── P4_Procesos.sql             ← P4: 6 procesos/6 cursores (FOR UPDATE) + bloque de pruebas
     ├── Verificacion.sql            ← cierre: estado en el diccionario de datos
     ├── Pruebas.sql                 ← MANUAL, separado: stale de MV, auditoría, INSTEAD OF (restaura todo)
     └── erase.sql                   ← MANUAL: limpieza total del esquema

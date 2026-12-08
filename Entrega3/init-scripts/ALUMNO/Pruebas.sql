@@ -87,6 +87,26 @@ SELECT COUNT(*) AS pasajeros_999999 FROM Pasajero WHERE IdCliente = 999999;
 ROLLBACK;
 
 PROMPT ============================================================
+PROMPT Prueba 4 - Trigger de validacion: viaje con bus no operativo
+PROMPT ============================================================
+UPDATE Bus SET Estado = 'EN REPARACION' WHERE Matricula = '5678-DEF';
+
+BEGIN
+    INSERT INTO Viaje (Matricula, IdRuta, FechaHoraSalida)
+    VALUES ('5678-DEF', 101, TIMESTAMP '2026-06-04 11:00:00');
+    DBMS_OUTPUT.PUT_LINE('ERROR: se permitio un viaje con bus no operativo');
+EXCEPTION
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('OK validacion viaje: ' || SQLERRM);
+END;
+/
+
+ROLLBACK;
+
+PROMPT Tras ROLLBACK el bus recupera su estado:
+SELECT Matricula, Estado FROM Bus ORDER BY Matricula;
+
+PROMPT ============================================================
 PROMPT FIN Pruebas.sql - datos restaurados y MVs refrescadas
 PROMPT ============================================================
 BEGIN

@@ -4,8 +4,8 @@
 -- ===========================================================================================
 -- Version de UN SOLO FICHERO de Main_ALUMNO.sql: mismo orden de ejecucion
 -- (BUS -> Alters -> Inserts -> Indices -> Clusters -> VistasMaterializadas ->
--- Triggers -> Verificacion), pero sin includes @@ALUMNO/... para poder
--- lanzarlo en cualquier cliente (SQL*Plus, SQLcl, SQL Developer, hoja SQL).
+-- Triggers -> P4_Procesos -> Verificacion), sin includes @@ALUMNO/...
+-- para poder lanzarlo en cualquier cliente (SQL*Plus, SQLcl, SQL Developer).
 --
 -- REQUISITO: conectado como ALUMNO y con el paso de administracion hecho
 -- (tablespaces ts_bus_* y privilegios del usuario ALUMNO -> SYS/Main_SYS.sql).
@@ -444,7 +444,6 @@ CREATE INDEX idx_mecanico_taller ON Mecanico(CodTaller) TABLESPACE ts_bus_indice
 CREATE INDEX idx_estacion_gasolinera ON Estacion(CodGasolinera) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_ruta_origen_destino ON Ruta(Origen_Destino) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_bus_conductor ON Bus(NumEmpleado_Conductor) TABLESPACE ts_bus_indices;
-CREATE INDEX idx_viaje_fecha ON Viaje(FechaHoraSalida) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_viaje_bus ON Viaje(Matricula) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_viaje_ruta ON Viaje(IdRuta) TABLESPACE ts_bus_indices;
 CREATE INDEX idx_billete_bus ON Billete(Matricula_Bus) TABLESPACE ts_bus_indices;
@@ -871,11 +870,6 @@ INSERT INTO Billete (CodBillete, Matricula_Bus) VALUES (9002, '5678-DEF');
 
 -- -------------------------------------------------------------------------------------------
 -- VOLUMEN PARA EL ANALISIS P3
--- El enunciado exige "al menos una tabla de detalle utilizada en el analisis
--- con 10.000 filas". Se cargan 10.000 viajes extra en Viaje (tabla de detalle
--- de la ficha I1) de forma REPETIBLE: mismo INSERT..SELECT determinista en
--- cada reconstruccion de la carga (2 buses alternos, fechas repartidas entre
--- 2025 y 2026 para poder filtrar pocas o muchas filas).
 -- -------------------------------------------------------------------------------------------
 INSERT INTO Viaje (Matricula, IdRuta, FechaHoraSalida)
 SELECT CASE WHEN MOD(LEVEL, 2) = 0 THEN '1234-ABC' ELSE '5678-DEF' END,
@@ -1070,24 +1064,41 @@ FROM user_segments
 WHERE tablespace_name = 'TS_BUS_BLOB'
 ORDER BY segment_name;
 
+-- -------------------------------------------------------------------------------------------
+-- ESTADISTICAS TRAS LA CARGA (enunciado P3)
+-- Sin estadisticas el optimizador no estima bien y no puede compararse el
+-- antes/despues de los indices. Se recogen tablas, indices y columnas.
+-- -------------------------------------------------------------------------------------------
+PROMPT Estadisticas del esquema tras la carga (DBMS_STATS)
+BEGIN
+    DBMS_STATS.GATHER_SCHEMA_STATS(USER, cascade => TRUE);
+END;
+/
+
 COMMIT;
 
 -- ===========================================================================================
--- ENTREGA 3 - Indices.sql (P3: indices candidatos de optimizacion)
+-- ENTREGA 3 - Indices.sql (P3: las cuatro fichas de indices B+)
 -- Proyecto BDII [[BUSSESS]] - BDII5_BDII_5::BUS
 -- ===========================================================================================
 -- Ejecutar como ALUMNO, despues de Inserts.sql, dentro de Main_ALUMNO.sql.
 --
--- Cada bloque: DROP IF EXISTS + CREATE + plan de la consulta tipo + stats.
--- Reejecutable sin limpieza manual. Los indices base de la ET2 (20) ya se
--- crean en BUS.sql; estos son los candidatos NUEVOS de las fichas P3:
---   Ficha I1: Viaje(Matricula, FechaHoraSalida)  -- compuesto (bus + periodo)
---   Ficha I2: Pasajero(UPPER(Nombre), UPPER(Apellidos)) -- funcional
---   Ficha I3: Documento_Empleado(NumEmpleado, TipoDocumento) -- compuesto
---   Ficha I4: Bus(Estado) -- se crea, se mide y se DESCARTA (baja cardinalidad)
+-- Las cuatro fichas que exige el enunciado P3, cada una con su contraste
+-- ANTES / DESPUES (plan, resultados y decision):
 --
--- OJO (antes/despues de la memoria): sin volumen de datos y sin
--- DBMS_STATS el plan elegido es TABLE ACCESS FULL aunque exista el indice.
+--   F-IND-01 (I1) indice simple     Viaje(FechaHoraSalida)      -> pocas vs muchas filas
+--   F-IND-02 (I2) indice compuesto  Viaje(Matricula, FechaHoraSalida)
+--                                  -> justifica el orden (igualdad antes que rango)
+--                                  -> prueba la variante SIN la primera columna
+--   F-IND-03 (I3) indice funcional  Viaje(TRUNC(FechaHoraSalida))
+--                                  -> consulta con la expresion vs consulta de control
+--   F-IND-04 (I4) solo-indice       Viaje(IdRuta, FechaHoraSalida)
+--                                  -> consulta cubierta + efecto de ORDER BY
+--
+-- Todas las tablas estudiadas tienen datos reales (Viaje tiene 10.000+ filas
+-- cargadas por Inserts.sql) y no se anaden columnas artificiales: los indices
+-- usan columnas ya presentes en el esquema de P1.
+-- Reejecutable: cada ficha elimina su indice antes de crearlo.
 -- ===========================================================================================
 
 SET ECHO ON;
@@ -1096,163 +1107,419 @@ SET SERVEROUTPUT ON;
 SET LINESIZE 300;
 SET PAGESIZE 200;
 
-PROMPT ============================================================
-PROMPT Ficha I1 - Viajes de un bus en un periodo (compuesto)
-PROMPT ============================================================
-BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_viaje_bus_fecha';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+-- Estadisticas iniciales de las tablas estudiadas (optimizador con datos reales).
+BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, 'VIAJE', cascade => TRUE); END;
 /
 
-CREATE INDEX idx_p3_viaje_bus_fecha
-    ON Viaje(Matricula, FechaHoraSalida)
-    TABLESPACE ts_bus_indices;
-
-BEGIN DBMS_STATS.GATHER_INDEX_STATS(USER, 'IDX_P3_VIAJE_BUS_FECHA'); END;
+-- Indices P3 de una ejecucion anterior (por si se lanza suelto, sin BUS.sql).
+BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_viaje_fecha';     EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_viaje_bus_fecha'; EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_viaje_dia';       EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_viaje_covering';  EXCEPTION WHEN OTHERS THEN NULL; END;
 /
 
+-- ===========================================================================================
+-- F-IND-01 · I1 · indice simple sobre Viaje(FechaHoraSalida)
+-- ===========================================================================================
+-- Operacion: consulta parametrizable de viajes por periodo (misma SQL, ventana
+-- distinta): pocas filas (1 dia) frente a muchas filas (90 dias).
+-- Hipotesis: el indice convierte el FULL SCAN de 10.000 filas en un acceso por
+-- rango, tanto mas rentable cuanto mas selectivo es el filtro.
+-- ===========================================================================================
+
+PROMPT ============================================================
+PROMPT F-IND-01 · I1 · Viaje(FechaHoraSalida)
+PROMPT ============================================================
+PROMPT Distribucion de los filtros (filas y % sobre Viaje):
+SELECT f.filtro, f.filas, ROUND(f.filas * 100 / t.total, 2) AS pct
+FROM (
+    SELECT 'pocas  (1 dia)' AS filtro, COUNT(*) AS filas
+    FROM Viaje
+    WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+      AND FechaHoraSalida <  TIMESTAMP '2025-03-02 00:00:00'
+    UNION ALL
+    SELECT 'muchas (90 dias)', COUNT(*)
+    FROM Viaje
+    WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+      AND FechaHoraSalida <  TIMESTAMP '2025-05-30 00:00:00'
+) f
+CROSS JOIN (SELECT COUNT(*) AS total FROM Viaje) t;
+
+PROMPT --- ANTES de crear I1: plan con pocas filas ===
+EXPLAIN PLAN FOR
+SELECT IdViaje, Matricula, FechaHoraSalida
+FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-02 00:00:00';
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- ANTES de crear I1: plan con muchas filas ===
+EXPLAIN PLAN FOR
+SELECT IdViaje, Matricula, FechaHoraSalida
+FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-05-30 00:00:00';
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+CREATE INDEX idx_p3_viaje_fecha ON Viaje(FechaHoraSalida) TABLESPACE ts_bus_indices;
+BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, 'VIAJE', cascade => TRUE); END;
+/
+
+PROMPT Definicion en el diccionario (USER_INDEXES / USER_IND_COLUMNS):
+SELECT index_name, index_type, uniqueness, status, num_rows, leaf_blocks
+FROM user_indexes WHERE index_name = 'IDX_P3_VIAJE_FECHA';
+SELECT index_name, column_position, column_name
+FROM user_ind_columns WHERE index_name = 'IDX_P3_VIAJE_FECHA'
+ORDER BY column_position;
+
+PROMPT --- DESPUES de crear I1: mismo plan para pocas filas ===
+EXPLAIN PLAN FOR
+SELECT IdViaje, Matricula, FechaHoraSalida
+FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-02 00:00:00';
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- DESPUES de crear I1: mismo plan para muchas filas ===
+EXPLAIN PLAN FOR
+SELECT IdViaje, Matricula, FechaHoraSalida
+FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-05-30 00:00:00';
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT Comprobacion: el resultado no cambia al existir el indice:
+SELECT 'pocas  (1 dia)'  AS filtro, COUNT(*) AS filas FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-02 00:00:00'
+UNION ALL
+SELECT 'muchas (90 dias)', COUNT(*) FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-05-30 00:00:00';
+
+-- Decision I1: se mantiene. Es el indice de rango mas general sobre Viaje y
+-- sirve de referencia para comparar los otros tres.
+
+-- ===========================================================================================
+-- F-IND-02 · I2 · indice compuesto sobre Viaje(Matricula, FechaHoraSalida)
+-- ===========================================================================================
+-- Operacion: viajes de un bus en un periodo (igualdad + rango).
+-- Orden de columnas: primero la IGUALDAD (Matricula) y despues el RANGO
+-- (FechaHoraSalida); al reves el rango obligaria a recorrer todas las fechas.
+-- Variante obligatoria: la misma consulta SIN la primera columna (solo fechas),
+-- que no puede aprovechar el compuesto.
+-- ===========================================================================================
+
+PROMPT ============================================================
+PROMPT F-IND-02 · I2 · Viaje(Matricula, FechaHoraSalida)
+PROMPT ============================================================
+PROMPT Distribucion de los filtros:
+SELECT f.filtro, f.filas, ROUND(f.filas * 100 / t.total, 2) AS pct
+FROM (
+    SELECT 'con Matricula + semana' AS filtro, COUNT(*) AS filas
+    FROM Viaje
+    WHERE Matricula = '1234-ABC'
+      AND FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+      AND FechaHoraSalida <  TIMESTAMP '2025-03-08 00:00:00'
+    UNION ALL
+    SELECT 'solo semana (sin 1a columna)', COUNT(*)
+    FROM Viaje
+    WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+      AND FechaHoraSalida <  TIMESTAMP '2025-03-08 00:00:00'
+) f
+CROSS JOIN (SELECT COUNT(*) AS total FROM Viaje) t;
+
+PROMPT --- ANTES de crear I2: plan con igualdad + rango ===
 EXPLAIN PLAN FOR
 SELECT IdViaje, Matricula, FechaHoraSalida
 FROM Viaje
 WHERE Matricula = '1234-ABC'
-  AND FechaHoraSalida >= TIMESTAMP '2026-01-01 00:00:00'
-  AND FechaHoraSalida <  TIMESTAMP '2027-01-01 00:00:00';
-
+  AND FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-08 00:00:00';
 SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
 
-PROMPT ============================================================
-PROMPT Ficha I2 - Busqueda de pasajero sin distinguir mayusculas (funcional)
-PROMPT ============================================================
-BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_pasajero_nombre_up';
-EXCEPTION WHEN OTHERS THEN NULL; END;
-/
-
-CREATE INDEX idx_p3_pasajero_nombre_up
-    ON Pasajero(UPPER(Nombre), UPPER(Apellidos))
-    TABLESPACE ts_bus_indices;
-
-BEGIN DBMS_STATS.GATHER_INDEX_STATS(USER, 'IDX_P3_PASAJERO_NOMBRE_UP'); END;
-/
-
+PROMPT --- ANTES de crear I2: plan de la variante SIN la primera columna ===
 EXPLAIN PLAN FOR
-SELECT IdCliente, Nombre, Apellidos
-FROM Pasajero
-WHERE UPPER(Apellidos) = UPPER('Perez Garcia')
-  AND UPPER(Nombre)    = UPPER('Juan');
-
+SELECT IdViaje, Matricula, FechaHoraSalida
+FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-08 00:00:00';
 SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
 
-PROMPT ============================================================
-PROMPT Ficha I3 - Documentos de un empleado y un tipo (compuesto)
-PROMPT ============================================================
-BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_doc_emp_tipo';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+CREATE INDEX idx_p3_viaje_bus_fecha ON Viaje(Matricula, FechaHoraSalida) TABLESPACE ts_bus_indices;
+BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, 'VIAJE', cascade => TRUE); END;
 /
 
-CREATE INDEX idx_p3_doc_emp_tipo
-    ON Documento_Empleado(NumEmpleado, TipoDocumento)
-    TABLESPACE ts_bus_indices;
+PROMPT Definicion en el diccionario:
+SELECT index_name, index_type, uniqueness, status, num_rows, leaf_blocks
+FROM user_indexes WHERE index_name = 'IDX_P3_VIAJE_BUS_FECHA';
+SELECT index_name, column_position, column_name
+FROM user_ind_columns WHERE index_name = 'IDX_P3_VIAJE_BUS_FECHA'
+ORDER BY column_position;
 
-BEGIN DBMS_STATS.GATHER_INDEX_STATS(USER, 'IDX_P3_DOC_EMP_TIPO'); END;
-/
-
+PROMPT --- DESPUES de crear I2: igualdad + rango ===
 EXPLAIN PLAN FOR
-SELECT IdDocumento, NombreFichero
-FROM Documento_Empleado
-WHERE NumEmpleado = 1
-  AND TipoDocumento = 'DNI';
-
+SELECT IdViaje, Matricula, FechaHoraSalida
+FROM Viaje
+WHERE Matricula = '1234-ABC'
+  AND FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-08 00:00:00';
 SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
 
-PROMPT ============================================================
-PROMPT Ficha I4 - RECHAZADO: Bus(Estado). Se crea solo para medirlo en la
-PROMPT ficha (Estado tiene 3 valores: selectividad ~33%, no compensa el
-PROMPT coste en INSERT/UPDATE) y se elimina. NO queda en el esquema final.
-PROMPT ============================================================
-BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_bus_estado';
-EXCEPTION WHEN OTHERS THEN NULL; END;
-/
-
-CREATE INDEX idx_p3_bus_estado
-    ON Bus(Estado)
-    TABLESPACE ts_bus_indices;
-
-BEGIN DBMS_STATS.GATHER_INDEX_STATS(USER, 'IDX_P3_BUS_ESTADO'); END;
-/
-
+PROMPT --- DESPUES de crear I2: variante SIN la primera columna ===
 EXPLAIN PLAN FOR
-SELECT Matricula, Estado FROM Bus WHERE Estado = 'OPERATIVO';
-
+SELECT IdViaje, Matricula, FechaHoraSalida
+FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-08 00:00:00';
 SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
 
-BEGIN EXECUTE IMMEDIATE 'DROP INDEX idx_p3_bus_estado';
-EXCEPTION WHEN OTHERS THEN NULL; END;
-/
+-- Decision I2: se mantiene. Con igualdad + rango reduce filas candidatas y
+-- evita el acceso por la primera columna; la variante sin Matricula no puede
+-- usarlo (Oracle no lo elige), lo que confirma la dependencia del orden.
+
+-- ===========================================================================================
+-- F-IND-03 · I3 · indice funcional sobre Viaje(TRUNC(FechaHoraSalida))
+-- ===========================================================================================
+-- Operacion: viajes de un dia concreto.
+--   Consulta con la EXPRESION indexada : TRUNC(FechaHoraSalida) = DATE '2025-03-05'
+--   Consulta de CONTROL (misma franja) : filtro directo sobre la columna
+-- Comparar cada consulta CONSIGO MISMA antes y despues de crear el indice.
+-- ===========================================================================================
 
 PROMPT ============================================================
-PROMPT Indices P3 aceptados (idx_p3_bus_estado descartado a proposito)
+PROMPT F-IND-03 · I3 · Viaje(TRUNC(FechaHoraSalida))
 PROMPT ============================================================
-SELECT index_name, table_name, tablespace_name, status, num_rows
-FROM user_indexes
-WHERE index_name LIKE 'IDX_P3%'
-ORDER BY index_name;
+
+PROMPT --- ANTES de crear I3: consulta con la expresion ===
+EXPLAIN PLAN FOR
+SELECT IdViaje, FechaHoraSalida
+FROM Viaje
+WHERE TRUNC(FechaHoraSalida) = DATE '2025-03-05';
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- ANTES de crear I3: consulta de control (columna directa) ===
+EXPLAIN PLAN FOR
+SELECT IdViaje, FechaHoraSalida
+FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-05 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-06 00:00:00';
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+CREATE INDEX idx_p3_viaje_dia ON Viaje(TRUNC(FechaHoraSalida)) TABLESPACE ts_bus_indices;
+BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, 'VIAJE', cascade => TRUE); END;
+/
+
+PROMPT Definicion en el diccionario (USER_INDEXES / USER_IND_EXPRESSIONS):
+SELECT index_name, index_type, status, num_rows, leaf_blocks
+FROM user_indexes WHERE index_name = 'IDX_P3_VIAJE_DIA';
+SELECT index_name, column_expression
+FROM user_ind_expressions WHERE index_name = 'IDX_P3_VIAJE_DIA';
+
+PROMPT --- DESPUES de crear I3: misma consulta con la expresion ===
+EXPLAIN PLAN FOR
+SELECT IdViaje, FechaHoraSalida
+FROM Viaje
+WHERE TRUNC(FechaHoraSalida) = DATE '2025-03-05';
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- DESPUES de crear I3: misma consulta de control ===
+EXPLAIN PLAN FOR
+SELECT IdViaje, FechaHoraSalida
+FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-05 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-06 00:00:00';
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT Comprobacion: ambos caminos devuelven las mismas filas:
+SELECT COUNT(*) AS por_expresion FROM Viaje WHERE TRUNC(FechaHoraSalida) = DATE '2025-03-05';
+SELECT COUNT(*) AS por_rango      FROM Viaje
+WHERE FechaHoraSalida >= TIMESTAMP '2025-03-05 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-03-06 00:00:00';
+
+-- Decision I3: se mantiene. La expresion indexada pasa a usar el indice
+-- (INDEX RANGE SCAN) mientras que la consulta de control no lo usa; ademas
+-- el indice funcional no sirve para filtrar por la columna desnuda.
+
+-- ===========================================================================================
+-- F-IND-04 · I4 · acceso solo-indice (covering) sobre Viaje(IdRuta, FechaHoraSalida)
+-- ===========================================================================================
+-- Operacion: fechas de salida de los viajes de una ruta en una semana, ordenadas.
+--   Consulta A (cubierta)  : SELECT FechaHoraSalida ... WHERE IdRuta = 101 AND rango ORDER BY FechaHoraSalida
+--                            todas las columnas usadas estan en el indice.
+--   Consulta B (ORDER BY no cubierto): mismo filtro pero ORDER BY IdViaje.
+-- Comprobar en el plan A que NO hay TABLE ACCESS y que NO hay SORT ORDER BY.
+-- ===========================================================================================
+
+PROMPT ============================================================
+PROMPT F-IND-04 · I4 · Viaje(IdRuta, FechaHoraSalida)
+PROMPT ============================================================
+PROMPT Distribucion del filtro:
+SELECT c.filas, ROUND(c.filas * 100 / t.total, 2) AS pct
+FROM (
+    SELECT COUNT(*) AS filas
+    FROM Viaje
+    WHERE IdRuta = 101
+      AND FechaHoraSalida >= TIMESTAMP '2025-04-01 00:00:00'
+      AND FechaHoraSalida <  TIMESTAMP '2025-04-08 00:00:00'
+) c
+CROSS JOIN (SELECT COUNT(*) AS total FROM Viaje) t;
+
+PROMPT --- ANTES de crear I4: consulta cubierta ===
+EXPLAIN PLAN FOR
+SELECT FechaHoraSalida
+FROM Viaje
+WHERE IdRuta = 101
+  AND FechaHoraSalida >= TIMESTAMP '2025-04-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-04-08 00:00:00'
+ORDER BY FechaHoraSalida;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- ANTES de crear I4: ORDER BY no cubierto (IdViaje) ===
+EXPLAIN PLAN FOR
+SELECT FechaHoraSalida
+FROM Viaje
+WHERE IdRuta = 101
+  AND FechaHoraSalida >= TIMESTAMP '2025-04-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-04-08 00:00:00'
+ORDER BY IdViaje;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+CREATE INDEX idx_p3_viaje_covering ON Viaje(IdRuta, FechaHoraSalida) TABLESPACE ts_bus_indices;
+BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, 'VIAJE', cascade => TRUE); END;
+/
+
+PROMPT Definicion en el diccionario:
+SELECT index_name, index_type, status, num_rows, leaf_blocks
+FROM user_indexes WHERE index_name = 'IDX_P3_VIAJE_COVERING';
+SELECT index_name, column_position, column_name
+FROM user_ind_columns WHERE index_name = 'IDX_P3_VIAJE_COVERING'
+ORDER BY column_position;
+
+PROMPT --- DESPUES de crear I4: consulta cubierta ===
+EXPLAIN PLAN FOR
+SELECT FechaHoraSalida
+FROM Viaje
+WHERE IdRuta = 101
+  AND FechaHoraSalida >= TIMESTAMP '2025-04-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-04-08 00:00:00'
+ORDER BY FechaHoraSalida;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT Comprobacion: TABLE ACCESS en el plan cubierto (debe salir 0 filas):
+SELECT operation, options, object_name
+FROM plan_table
+WHERE plan_id = (SELECT MAX(plan_id) FROM plan_table)
+  AND operation = 'TABLE ACCESS';
+
+PROMPT --- DESPUES de crear I4: ORDER BY no cubierto (IdViaje) ===
+EXPLAIN PLAN FOR
+SELECT FechaHoraSalida
+FROM Viaje
+WHERE IdRuta = 101
+  AND FechaHoraSalida >= TIMESTAMP '2025-04-01 00:00:00'
+  AND FechaHoraSalida <  TIMESTAMP '2025-04-08 00:00:00'
+ORDER BY IdViaje;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT Comprobacion: TABLE ACCESS en el plan no cubierto (debe salir >= 1 fila):
+SELECT operation, options, object_name
+FROM plan_table
+WHERE plan_id = (SELECT MAX(plan_id) FROM plan_table)
+  AND operation = 'TABLE ACCESS';
+
+-- Decision I4: se mantiene. La consulta cubierta se resuelve solo con el
+-- indice y el ORDER BY no necesita ordenacion extra; cuando se ordena por
+-- IdViaje (fuera del indice) Oracle vuelve a acceder a la tabla y ordena.
+-- Nota NULL: IdRuta y FechaHoraSalida son NOT NULL, por lo que el indice
+-- contiene todas las filas y no hay valores nulos que descartar.
+
+-- ===========================================================================================
+-- Resumen final de indices P3
+-- ===========================================================================================
+PROMPT ============================================================
+PROMPT Indices P3: definiciones y columnas
+PROMPT ============================================================
+SELECT i.index_name, i.table_name, i.tablespace_name, i.index_type,
+       i.num_rows, i.leaf_blocks,
+       LISTAGG(c.column_name, ', ') WITHIN GROUP (ORDER BY c.column_position) AS columnas
+FROM user_indexes i
+JOIN user_ind_columns c ON c.index_name = i.index_name
+WHERE i.index_name LIKE 'IDX_P3%'
+GROUP BY i.index_name, i.table_name, i.tablespace_name, i.index_type, i.num_rows, i.leaf_blocks
+ORDER BY i.index_name;
 
 COMMIT;
 
 -- ===========================================================================================
--- ENTREGA 3 - Clusters.sql (P3: clusters de analisis)
+-- ENTREGA 3 - Clusters.sql (P3: fichas F-CLU-01 y F-CLU-02)
 -- Proyecto BDII [[BUSSESS]] - BDII5_BDII_5::BUS
 -- ===========================================================================================
 -- Ejecutar como ALUMNO, despues de Inserts.sql, dentro de Main_ALUMNO.sql.
 -- Reejecutable: elimina antes las replicas _CL y los clusters si existen.
 --
--- Replica (copia) en cluster de dos parejas que se consultan juntas:
---   Ficha C1: Ruta + Ruta_PasaPor_Estacion  (clave IdRuta)
---             "el recorrido de una ruta con sus estaciones"
---   Ficha C2: Empleado + Conductor/Mecanico (clave NumEmpleado)
---             "la ficha de un empleado con su especializacion"
--- Las tablas originales de BUS.sql NO se tocan: asi la ficha puede comparar
--- planes/coste sin romper el esquema entregado. La decision final
--- (sustituir o no) queda justificada en la memoria con estas mediciones.
--- Nota: actualizar la clave de un cluster es carisimo; IdRuta y NumEmpleado
--- son claves que no cambian, por eso son candidatas.
+-- Clúster indexado de DOS tablas (el enunciado no exige crear dos clústeres;
+-- aqui se crean dos para estudiar dos parejas distintas):
+--   C1: Ruta + Ruta_PasaPor_Estacion       (clave IdRuta)
+--   C2: Empleado + Conductor/Mecanico      (clave NumEmpleado)
+--
+-- Las tablas originales de BUS.sql NO se tocan: se comparan organizacion
+-- heap y clúster. Por cada clúster:
+--   1. crear clúster + indice + tablas copia con restricciones equivalentes
+--   2. cargar las copias desde las originales
+--   3. comprobar equivalencia (recuentos y diferencias en AMBOS sentidos)
+--   4. dos operaciones distintas con plan sobre original y copia
+--   5. una operacion valida y otra rechazada sobre las copias, restaurando
+--   6. media y maximo de filas por clave del clúster
 -- ===========================================================================================
 
 SET ECHO ON;
 SET FEEDBACK ON;
 SET SERVEROUTPUT ON;
+SET SQLBLANKLINES ON;
 SET LINESIZE 300;
 SET PAGESIZE 200;
 
+-- ===========================================================================================
+-- C1 · F-CLU-01 (JOIN por la clave del clúster)  y  F-CLU-02 (una sola tabla, otra clave)
+-- ===========================================================================================
+
 PROMPT ============================================================
-PROMPT Ficha C1 - Cluster Ruta / Ruta_PasaPor_Estacion
+PROMPT C1 · limpieza y creacion del cluster Ruta / Ruta_PasaPor_Estacion
 PROMPT ============================================================
-BEGIN EXECUTE IMMEDIATE 'DROP TABLE Ruta_PasaPor_Estacion_Cl';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE Ruta_PasaPor_Estacion_Cl'; EXCEPTION WHEN OTHERS THEN NULL; END;
 /
-BEGIN EXECUTE IMMEDIATE 'DROP TABLE Ruta_Cl';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE Ruta_Cl'; EXCEPTION WHEN OTHERS THEN NULL; END;
 /
-BEGIN EXECUTE IMMEDIATE 'DROP CLUSTER cl_ruta_pasa';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+BEGIN EXECUTE IMMEDIATE 'DROP CLUSTER cl_ruta_pasa'; EXCEPTION WHEN OTHERS THEN NULL; END;
 /
 
 CREATE CLUSTER cl_ruta_pasa (IdRuta NUMBER(10))
     SIZE 1024
     TABLESPACE ts_bus_datos;
 
+-- El indice del cluster debe existir ANTES de insertar los datos.
+CREATE INDEX idx_cl_ruta_pasa ON CLUSTER cl_ruta_pasa TABLESPACE ts_bus_datos;
+
 CREATE TABLE Ruta_Cl (
     IdRuta          NUMBER(10)    NOT NULL,
     Origen_Destino  VARCHAR2(100) NOT NULL,
-    TiempoEstimado  NUMBER(5)     NOT NULL
+    TiempoEstimado  NUMBER(5)     NOT NULL,
+    CONSTRAINT pk_ruta_cl PRIMARY KEY (IdRuta),
+    CONSTRAINT ck_ruta_cl_tiempo CHECK (TiempoEstimado >= 0)
 ) CLUSTER cl_ruta_pasa(IdRuta);
 
 CREATE TABLE Ruta_PasaPor_Estacion_Cl (
     IdRuta      NUMBER(10) NOT NULL,
     CodEstacion NUMBER(10) NOT NULL,
-    Fecha       DATE
+    Fecha       DATE NOT NULL,
+    CONSTRAINT pk_rpe_cl PRIMARY KEY (IdRuta, CodEstacion, Fecha),
+    -- La FK entre tablas copiadas apunta a la COPIA, no a la original:
+    CONSTRAINT fk_rpe_cl_ruta FOREIGN KEY (IdRuta) REFERENCES Ruta_Cl(IdRuta)
 ) CLUSTER cl_ruta_pasa(IdRuta);
-
-CREATE INDEX idx_cl_ruta_pasa ON CLUSTER cl_ruta_pasa;
 
 INSERT INTO Ruta_Cl (IdRuta, Origen_Destino, TiempoEstimado)
 SELECT IdRuta, Origen_Destino, TiempoEstimado FROM Ruta;
@@ -1262,66 +1529,200 @@ SELECT IdRuta, CodEstacion, Fecha FROM Ruta_PasaPor_Estacion;
 
 COMMIT;
 
-PROMPT Consulta tipo de la ficha: recorrido completo de una ruta
+PROMPT Definicion en el diccionario (USER_CLUSTERS, USER_TABLES, USER_INDEXES, USER_CONSTRAINTS):
+SELECT cluster_name, tablespace_name FROM user_clusters WHERE cluster_name = 'CL_RUTA_PASA';
+SELECT table_name, cluster_name FROM user_tables WHERE cluster_name = 'CL_RUTA_PASA' ORDER BY table_name;
+SELECT index_name, table_name FROM user_indexes WHERE index_name = 'IDX_CL_RUTA_PASA';
+SELECT table_name, constraint_name, constraint_type FROM user_constraints
+WHERE table_name IN ('RUTA_CL', 'RUTA_PASAPOR_ESTACION_CL') ORDER BY table_name, constraint_type;
+
+PROMPT Equivalencia originales / copias (recuentos):
+SELECT 'RUTA original' origen, COUNT(*) filas FROM Ruta
+UNION ALL SELECT 'RUTA_Cl copia', COUNT(*) FROM Ruta_Cl
+UNION ALL SELECT 'RPE original', COUNT(*) FROM Ruta_PasaPor_Estacion
+UNION ALL SELECT 'RPE_Cl copia', COUNT(*) FROM Ruta_PasaPor_Estacion_Cl;
+
+PROMPT Equivalencia originales / copias (diferencias en ambos sentidos, deben ser 0):
+SELECT 'RUTA orig - copia' AS diferencia, COUNT(*) AS filas FROM (
+    SELECT IdRuta, Origen_Destino, TiempoEstimado FROM Ruta
+    MINUS
+    SELECT IdRuta, Origen_Destino, TiempoEstimado FROM Ruta_Cl)
+UNION ALL
+SELECT 'RUTA copia - orig', COUNT(*) FROM (
+    SELECT IdRuta, Origen_Destino, TiempoEstimado FROM Ruta_Cl
+    MINUS
+    SELECT IdRuta, Origen_Destino, TiempoEstimado FROM Ruta)
+UNION ALL
+SELECT 'RPE orig - copia', COUNT(*) FROM (
+    SELECT IdRuta, CodEstacion, Fecha FROM Ruta_PasaPor_Estacion
+    MINUS
+    SELECT IdRuta, CodEstacion, Fecha FROM Ruta_PasaPor_Estacion_Cl)
+UNION ALL
+SELECT 'RPE copia - orig', COUNT(*) FROM (
+    SELECT IdRuta, CodEstacion, Fecha FROM Ruta_PasaPor_Estacion_Cl
+    MINUS
+    SELECT IdRuta, CodEstacion, Fecha FROM Ruta_PasaPor_Estacion);
+
+PROMPT Distribucion: media y maximo de filas por clave del cluster (IdRuta):
+SELECT ROUND(AVG(cnt), 2) AS media, MAX(cnt) AS maximo
+FROM (SELECT IdRuta, COUNT(*) cnt FROM Ruta_PasaPor_Estacion GROUP BY IdRuta);
+
+PROMPT --- F-CLU-01: JOIN por la clave del cluster (original) ===
+EXPLAIN PLAN FOR
+SELECT r.Origen_Destino, e.CodEstacion, e.Fecha
+FROM Ruta r
+JOIN Ruta_PasaPor_Estacion e ON e.IdRuta = r.IdRuta
+WHERE r.IdRuta = 101;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- F-CLU-01: mismo JOIN sobre las tablas del cluster ===
 EXPLAIN PLAN FOR
 SELECT r.Origen_Destino, e.CodEstacion, e.Fecha
 FROM Ruta_Cl r
 JOIN Ruta_PasaPor_Estacion_Cl e ON e.IdRuta = r.IdRuta
 WHERE r.IdRuta = 101;
-
 SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
 
+PROMPT Comprobacion F-CLU-01: mismos resultados original y copia:
+SELECT 'original' AS origen, COUNT(*) AS filas FROM (
+    SELECT r.Origen_Destino, e.CodEstacion, e.Fecha
+    FROM Ruta r JOIN Ruta_PasaPor_Estacion e ON e.IdRuta = r.IdRuta
+    WHERE r.IdRuta = 101)
+UNION ALL
+SELECT 'cluster', COUNT(*) FROM (
+    SELECT r.Origen_Destino, e.CodEstacion, e.Fecha
+    FROM Ruta_Cl r JOIN Ruta_PasaPor_Estacion_Cl e ON e.IdRuta = r.IdRuta
+    WHERE r.IdRuta = 101);
+
+PROMPT --- F-CLU-02: operacion menos favorable, una sola tabla por otra clave (original) ===
+EXPLAIN PLAN FOR
+SELECT CodEstacion, Fecha
+FROM Ruta_PasaPor_Estacion
+WHERE CodEstacion = 100;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- F-CLU-02: misma operacion sobre la tabla del cluster ===
+EXPLAIN PLAN FOR
+SELECT CodEstacion, Fecha
+FROM Ruta_PasaPor_Estacion_Cl
+WHERE CodEstacion = 100;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT Comprobacion F-CLU-02: mismos resultados original y copia:
+SELECT 'original' AS origen, COUNT(*) AS filas FROM Ruta_PasaPor_Estacion WHERE CodEstacion = 100
+UNION ALL
+SELECT 'cluster', COUNT(*) FROM Ruta_PasaPor_Estacion_Cl WHERE CodEstacion = 100;
+
+PROMPT --- Operacion VALIDA sobre las copias (se deshace con ROLLBACK) ===
+INSERT INTO Ruta_Cl (IdRuta, Origen_Destino, TiempoEstimado) VALUES (102, 'Santiago - Vigo', 60);
+INSERT INTO Ruta_PasaPor_Estacion_Cl (IdRuta, CodEstacion, Fecha)
+VALUES (102, 100, DATE '2026-02-02');
+SELECT 'RUTA_Cl' AS copia, COUNT(*) AS filas FROM Ruta_Cl
+UNION ALL SELECT 'RPE_Cl', COUNT(*) FROM Ruta_PasaPor_Estacion_Cl;
+
+PROMPT --- Operacion RECHAZADA sobre las copias (FK inexistente, se espera ORA-02291) ===
+BEGIN
+    INSERT INTO Ruta_PasaPor_Estacion_Cl (IdRuta, CodEstacion, Fecha)
+    VALUES (999, 100, DATE '2026-02-02');
+    DBMS_OUTPUT.PUT_LINE('ERROR: se permitio una ruta inexistente');
+EXCEPTION
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('OK FK rechazada: ' || SQLERRM);
+END;
+/
+
+ROLLBACK;
+PROMPT Tras ROLLBACK, las copias vuelven al estado inicial:
+SELECT 'RUTA_Cl' AS copia, COUNT(*) AS filas FROM Ruta_Cl
+UNION ALL SELECT 'RPE_Cl', COUNT(*) FROM Ruta_PasaPor_Estacion_Cl;
+
+-- ===========================================================================================
+-- C2 · ficha adicional: Empleado + Conductor + Mecanico (clave NumEmpleado)
+-- ===========================================================================================
+
 PROMPT ============================================================
-PROMPT Ficha C2 - Cluster Empleado / Conductor / Mecanico
+PROMPT C2 · cluster Empleado / Conductor / Mecanico
 PROMPT ============================================================
-BEGIN EXECUTE IMMEDIATE 'DROP TABLE Mecanico_Cl';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE Mecanico_Cl'; EXCEPTION WHEN OTHERS THEN NULL; END;
 /
-BEGIN EXECUTE IMMEDIATE 'DROP TABLE Conductor_Cl';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE Conductor_Cl'; EXCEPTION WHEN OTHERS THEN NULL; END;
 /
-BEGIN EXECUTE IMMEDIATE 'DROP TABLE Empleado_Cl';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+BEGIN EXECUTE IMMEDIATE 'DROP TABLE Empleado_Cl'; EXCEPTION WHEN OTHERS THEN NULL; END;
 /
-BEGIN EXECUTE IMMEDIATE 'DROP CLUSTER cl_empleado_sub';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+BEGIN EXECUTE IMMEDIATE 'DROP CLUSTER cl_empleado_sub'; EXCEPTION WHEN OTHERS THEN NULL; END;
 /
 
 CREATE CLUSTER cl_empleado_sub (NumEmpleado NUMBER(10))
     SIZE 1024
     TABLESPACE ts_bus_datos;
 
+CREATE INDEX idx_cl_empleado_sub ON CLUSTER cl_empleado_sub TABLESPACE ts_bus_datos;
+
 CREATE TABLE Empleado_Cl (
-    NumEmpleado           NUMBER(10)   NOT NULL,
-    Nombre                VARCHAR2(50) NOT NULL,
-    Salario               NUMBER(10)   NOT NULL,
+    NumEmpleado            NUMBER(10) NOT NULL,
+    Nombre                 VARCHAR2(50) NOT NULL,
+    Salario                NUMBER(10) NOT NULL,
     NumEmpleado_Supervisor NUMBER(10),
-    TipoEmpleado          VARCHAR2(20)
+    TipoEmpleado           VARCHAR2(20),
+    CONSTRAINT pk_empleado_cl PRIMARY KEY (NumEmpleado)
 ) CLUSTER cl_empleado_sub(NumEmpleado);
 
 CREATE TABLE Conductor_Cl (
-    NumEmpleado NUMBER(10) NOT NULL
+    NumEmpleado NUMBER(10) NOT NULL,
+    CONSTRAINT pk_conductor_cl PRIMARY KEY (NumEmpleado),
+    CONSTRAINT fk_conductor_cl FOREIGN KEY (NumEmpleado) REFERENCES Empleado_Cl(NumEmpleado)
 ) CLUSTER cl_empleado_sub(NumEmpleado);
 
 CREATE TABLE Mecanico_Cl (
     NumEmpleado NUMBER(10) NOT NULL,
-    CodTaller   NUMBER(10) NOT NULL
+    CodTaller   NUMBER(10) NOT NULL,
+    CONSTRAINT pk_mecanico_cl PRIMARY KEY (NumEmpleado),
+    CONSTRAINT fk_mecanico_cl FOREIGN KEY (NumEmpleado) REFERENCES Empleado_Cl(NumEmpleado)
 ) CLUSTER cl_empleado_sub(NumEmpleado);
-
-CREATE INDEX idx_cl_empleado_sub ON CLUSTER cl_empleado_sub;
 
 INSERT INTO Empleado_Cl (NumEmpleado, Nombre, Salario, NumEmpleado_Supervisor, TipoEmpleado)
 SELECT NumEmpleado, Nombre, Salario, NumEmpleado_Supervisor, TipoEmpleado FROM Empleado;
 
-INSERT INTO Conductor_Cl (NumEmpleado)
-SELECT NumEmpleado FROM Conductor;
+INSERT INTO Conductor_Cl (NumEmpleado) SELECT NumEmpleado FROM Conductor;
 
-INSERT INTO Mecanico_Cl (NumEmpleado, CodTaller)
-SELECT NumEmpleado, CodTaller FROM Mecanico;
+INSERT INTO Mecanico_Cl (NumEmpleado, CodTaller) SELECT NumEmpleado, CodTaller FROM Mecanico;
 
 COMMIT;
 
-PROMPT Consulta tipo de la ficha: empleado con su rol de conductor/mecanico
+PROMPT Equivalencia originales / copias (diferencias en ambos sentidos, deben ser 0):
+SELECT 'EMPLEADO orig - copia' AS diferencia, COUNT(*) AS filas FROM (
+    SELECT NumEmpleado, Nombre, Salario, NumEmpleado_Supervisor, TipoEmpleado FROM Empleado
+    MINUS
+    SELECT NumEmpleado, Nombre, Salario, NumEmpleado_Supervisor, TipoEmpleado FROM Empleado_Cl)
+UNION ALL
+SELECT 'EMPLEADO copia - orig', COUNT(*) FROM (
+    SELECT NumEmpleado, Nombre, Salario, NumEmpleado_Supervisor, TipoEmpleado FROM Empleado_Cl
+    MINUS
+    SELECT NumEmpleado, Nombre, Salario, NumEmpleado_Supervisor, TipoEmpleado FROM Empleado)
+UNION ALL
+SELECT 'CONDUCTOR orig - copia', COUNT(*) FROM (
+    SELECT NumEmpleado FROM Conductor MINUS SELECT NumEmpleado FROM Conductor_Cl)
+UNION ALL
+SELECT 'CONDUCTOR copia - orig', COUNT(*) FROM (
+    SELECT NumEmpleado FROM Conductor_Cl MINUS SELECT NumEmpleado FROM Conductor)
+UNION ALL
+SELECT 'MECANICO orig - copia', COUNT(*) FROM (
+    SELECT NumEmpleado, CodTaller FROM Mecanico MINUS SELECT NumEmpleado, CodTaller FROM Mecanico_Cl)
+UNION ALL
+SELECT 'MECANICO copia - orig', COUNT(*) FROM (
+    SELECT NumEmpleado, CodTaller FROM Mecanico_Cl MINUS SELECT NumEmpleado, CodTaller FROM Mecanico);
+
+PROMPT --- Consulta tipo C2: empleado con su rol de conductor/mecanico (original) ===
+EXPLAIN PLAN FOR
+SELECT e.NumEmpleado, e.Nombre, c.NumEmpleado AS es_conductor,
+       m.CodTaller AS taller_si_mecanico
+FROM Empleado e
+LEFT JOIN Conductor c ON c.NumEmpleado = e.NumEmpleado
+LEFT JOIN Mecanico  m ON m.NumEmpleado = e.NumEmpleado
+WHERE e.NumEmpleado = 1;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- Consulta tipo C2 sobre las tablas del cluster ===
 EXPLAIN PLAN FOR
 SELECT e.NumEmpleado, e.Nombre, c.NumEmpleado AS es_conductor,
        m.CodTaller AS taller_si_mecanico
@@ -1329,7 +1730,6 @@ FROM Empleado_Cl e
 LEFT JOIN Conductor_Cl c ON c.NumEmpleado = e.NumEmpleado
 LEFT JOIN Mecanico_Cl  m ON m.NumEmpleado = e.NumEmpleado
 WHERE e.NumEmpleado = 1;
-
 SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
 
 PROMPT ============================================================
@@ -1346,41 +1746,143 @@ WHERE cluster_name IS NOT NULL
 ORDER BY table_name;
 
 -- ===========================================================================================
--- ENTREGA 3 - VistasMaterializadas.sql (P3: MVs de analisis)
+-- ENTREGA 3 - VistasMaterializadas.sql (P3: fichas F-VM-01 y F-VM-02)
 -- Proyecto BDII [[BUSSESS]] - BDII5_BDII_5::BUS
 -- ===========================================================================================
 -- Ejecutar como ALUMNO, despues de Inserts.sql, dentro de Main_ALUMNO.sql.
--- Reejecutable: DROP MATERIALIZED VIEW IF EXISTS (via excepcion) + CREATE.
--- Al terminar deja AMBAS MVs refrescadas (BUILD IMMEDIATE + REFRESH 'C'),
--- como exige el enunciado P3 ("las vistas materializadas actualizadas").
--- La prueba de obsolescencia (insertar sin refrescar) NO va aqui: esta en
--- Pruebas.sql, separada, y restaura los datos al terminar.
+-- Reejecutable: DROP MATERIALIZED VIEW (via excepcion) + CREATE.
 --
---   Ficha MV1: mv_resumen_viajes_bus_p3 -- la agregada v_resumen_viajes_bus
---              de la ET2 materializada. COUNT(DISTINCT) no admite fast
---              refresh fiable -> REFRESH COMPLETE ON DEMAND.
---   Ficha MV2: mv_viajes_por_mes -- viajes e ingresos por mes desde
---              Viaje_Particionado (ya particionada). ON DEMAND: el dato
---              historico cambia poco y se asume cierto desfase.
+-- Las dos MVs cumplen BUILD IMMEDIATE, REFRESH COMPLETE ON DEMAND y
+-- DISABLE QUERY REWRITE; las consultas acceden directamente a la MV.
+--
+--   F-VM-01: MV_VIAJES_POR_MES   - agregacion sobre UNA tabla
+--            (Viaje_Particionado) + vista ordinaria equivalente
+--            V_VIAJES_POR_MES para comparar su actualizacion.
+--   F-VM-02: MV_RESUMEN_VIAJES_BUS_P3 - agregacion con JOIN de varias tablas
+--            y GROUP BY + vista ordinaria equivalente V_RESUMEN_VIAJES_BUS.
+--
+-- Cada ficha repite el protocolo del enunciado:
+--   1 estado inicial igual   2 cambio + COMMIT (MV desactualizada)
+--   3 REFRESH COMPLETE       4 restaurar + COMMIT (MV vuelve a quedar atras)
+--   5 REFRESH COMPLETE y sin diferencias en ninguno de los dos sentidos
+-- F-VM-01 consulta tambien la vista ordinaria en cada paso.
+-- F-VM-02 prueba un cambio en cada tabla del JOIN que afecta al resultado.
+-- Frecuencias supuestas: MVs consultadas muchas veces al dia; tablas base
+-- modificadas a diario; refresco nocturno (retraso aceptable < 24 h).
 -- ===========================================================================================
 
 SET ECHO ON;
 SET FEEDBACK ON;
 SET SERVEROUTPUT ON;
+SET SQLBLANKLINES ON;
 SET LINESIZE 300;
 SET PAGESIZE 200;
 
+-- ===========================================================================================
+-- F-VM-01 · MV_VIAJES_POR_MES  (agregacion sobre una tabla)
+-- ===========================================================================================
+
 PROMPT ============================================================
-PROMPT Ficha MV1 - Resumen de viajes por bus/ruta (materializa v_resumen_*)
+PROMPT F-VM-01 · MV_VIAJES_POR_MES (Viaje_Particionado)
 PROMPT ============================================================
-BEGIN EXECUTE IMMEDIATE 'DROP MATERIALIZED VIEW mv_resumen_viajes_bus_p3';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+BEGIN EXECUTE IMMEDIATE 'DROP MATERIALIZED VIEW mv_viajes_por_mes'; EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+
+CREATE MATERIALIZED VIEW mv_viajes_por_mes
+    TABLESPACE ts_bus_datos
+    BUILD IMMEDIATE
+    REFRESH COMPLETE ON DEMAND
+    DISABLE QUERY REWRITE
+AS
+SELECT TO_CHAR(FechaSalida, 'YYYY-MM') AS mes,
+       COUNT(*)                        AS num_viajes,
+       SUM(Precio)                     AS ingresos,
+       COUNT(DISTINCT Matricula)       AS buses_distintos
+FROM Viaje_Particionado
+GROUP BY TO_CHAR(FechaSalida, 'YYYY-MM');
+
+-- Vista ordinaria equivalente: se actualiza sola, sin refresco.
+CREATE OR REPLACE VIEW v_viajes_por_mes AS
+SELECT TO_CHAR(FechaSalida, 'YYYY-MM') AS mes,
+       COUNT(*)                        AS num_viajes,
+       SUM(Precio)                     AS ingresos,
+       COUNT(DISTINCT Matricula)       AS buses_distintos
+FROM Viaje_Particionado
+GROUP BY TO_CHAR(FechaSalida, 'YYYY-MM');
+
+PROMPT Definicion y estado en el diccionario:
+SELECT mview_name, refresh_mode, refresh_method, build_mode, rewrite_enabled,
+       staleness, TO_CHAR(last_refresh_date, 'DD-MON-YY HH24:MI:SS') AS ultimo_refresco
+FROM user_mviews WHERE mview_name = 'MV_VIAJES_POR_MES';
+
+PROMPT --- Plan de la consulta sobre las tablas originales (vista ordinaria) ===
+EXPLAIN PLAN FOR SELECT * FROM v_viajes_por_mes;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- Plan de la consulta equivalente sobre la MV ===
+EXPLAIN PLAN FOR SELECT * FROM mv_viajes_por_mes;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- Paso 1: estado inicial, vista ordinaria y MV coinciden ===
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_viajes_por_mes MINUS SELECT * FROM v_viajes_por_mes)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_viajes_por_mes MINUS SELECT * FROM mv_viajes_por_mes);
+
+PROMPT --- Paso 2: se INSERTA un viaje y se confirma (COMMIT) ===
+INSERT INTO Viaje_Particionado (IdViaje, Matricula, FechaSalida, Precio)
+VALUES (999001, '1234-ABC', DATE '2026-03-15', 99.99);
+COMMIT;
+
+PROMPT La vista ordinaria YA lo refleja; la MV conserva lo anterior:
+SELECT 'vista' AS origen, num_viajes FROM v_viajes_por_mes WHERE mes = '2026-03'
+UNION ALL
+SELECT 'MV  ', num_viajes FROM mv_viajes_por_mes WHERE mes = '2026-03';
+SELECT mview_name, staleness FROM user_mviews WHERE mview_name = 'MV_VIAJES_POR_MES';
+
+PROMPT --- Paso 3: REFRESH COMPLETE -> la MV incorpora el cambio ===
+BEGIN DBMS_MVIEW.REFRESH('MV_VIAJES_POR_MES', 'C'); END;
+/
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_viajes_por_mes MINUS SELECT * FROM v_viajes_por_mes)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_viajes_por_mes MINUS SELECT * FROM mv_viajes_por_mes);
+
+PROMPT --- Paso 4: se restaura el dato (DELETE) y se confirma ===
+DELETE FROM Viaje_Particionado WHERE IdViaje = 999001;
+COMMIT;
+PROMPT La vista ya no lo cuenta; la MV sigue con el valor anterior:
+SELECT 'vista' AS origen, num_viajes FROM v_viajes_por_mes WHERE mes = '2026-03'
+UNION ALL
+SELECT 'MV  ', num_viajes FROM mv_viajes_por_mes WHERE mes = '2026-03';
+
+PROMPT --- Paso 5: nuevo REFRESH COMPLETE y comparacion final sin diferencias ===
+BEGIN DBMS_MVIEW.REFRESH('MV_VIAJES_POR_MES', 'C'); END;
+/
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_viajes_por_mes MINUS SELECT * FROM v_viajes_por_mes)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_viajes_por_mes MINUS SELECT * FROM mv_viajes_por_mes);
+SELECT mes, num_viajes, ingresos, buses_distintos FROM mv_viajes_por_mes ORDER BY mes;
+
+-- ===========================================================================================
+-- F-VM-02 · MV_RESUMEN_VIAJES_BUS_P3  (JOIN de varias tablas + GROUP BY)
+-- ===========================================================================================
+
+PROMPT ============================================================
+PROMPT F-VM-02 · MV_RESUMEN_VIAJES_BUS_P3 (JOIN + GROUP BY)
+PROMPT ============================================================
+BEGIN EXECUTE IMMEDIATE 'DROP MATERIALIZED VIEW mv_resumen_viajes_bus_p3'; EXCEPTION WHEN OTHERS THEN NULL; END;
 /
 
 CREATE MATERIALIZED VIEW mv_resumen_viajes_bus_p3
     TABLESPACE ts_bus_datos
     BUILD IMMEDIATE
     REFRESH COMPLETE ON DEMAND
+    DISABLE QUERY REWRITE
 AS
 SELECT b.Matricula,
        r.IdRuta,
@@ -1393,45 +1895,153 @@ JOIN Ruta r  ON v.IdRuta = r.IdRuta
 LEFT JOIN Viaje_Lleva_Pasajero l ON v.IdViaje = l.IdViaje
 GROUP BY b.Matricula, r.IdRuta, v.IdViaje, v.FechaHoraSalida;
 
-PROMPT ============================================================
-PROMPT Ficha MV2 - Viajes e ingresos por mes (desde la particionada)
-PROMPT ============================================================
-BEGIN EXECUTE IMMEDIATE 'DROP MATERIALIZED VIEW mv_viajes_por_mes';
-EXCEPTION WHEN OTHERS THEN NULL; END;
+PROMPT Definicion y estado en el diccionario:
+SELECT mview_name, refresh_mode, refresh_method, build_mode, rewrite_enabled,
+       staleness, TO_CHAR(last_refresh_date, 'DD-MON-YY HH24:MI:SS') AS ultimo_refresco
+FROM user_mviews WHERE mview_name = 'MV_RESUMEN_VIAJES_BUS_P3';
+
+PROMPT --- Plan de la consulta sobre las tablas originales (v_resumen_viajes_bus) ===
+EXPLAIN PLAN FOR SELECT * FROM v_resumen_viajes_bus;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- Plan de la consulta equivalente sobre la MV ===
+EXPLAIN PLAN FOR SELECT * FROM mv_resumen_viajes_bus_p3;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY(FORMAT => 'BASIC'));
+
+PROMPT --- Paso 1: estado inicial, vista ordinaria y MV coinciden ===
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_resumen_viajes_bus_p3 MINUS SELECT * FROM v_resumen_viajes_bus)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_resumen_viajes_bus MINUS SELECT * FROM mv_resumen_viajes_bus_p3);
+
+-- -------------------------------------------------------------------------------------------
+-- Prueba A: cambio en BUS (se inserta un bus y un viaje que lo usa)
+-- -------------------------------------------------------------------------------------------
+PROMPT --- A2: cambio en BUS + COMMIT ===
+INSERT INTO Bus (Matricula, NumEmpleado_Conductor, Modelo, Estado, plaza)
+VALUES ('9999-XYZ', 1, 'Bus de prueba', 'OPERATIVO', 10);
+INSERT INTO Viaje (Matricula, IdRuta, FechaHoraSalida)
+VALUES ('9999-XYZ', 101, TIMESTAMP '2026-06-01 08:00:00');
+COMMIT;
+PROMPT La vista ya muestra el grupo nuevo; la MV no (desactualizada):
+SELECT 'vista' AS origen, COUNT(*) AS grupos FROM v_resumen_viajes_bus WHERE Matricula = '9999-XYZ'
+UNION ALL
+SELECT 'MV  ', COUNT(*) FROM mv_resumen_viajes_bus_p3 WHERE Matricula = '9999-XYZ';
+PROMPT --- A3: REFRESH COMPLETE ===
+BEGIN DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C'); END;
 /
-
-CREATE MATERIALIZED VIEW mv_viajes_por_mes
-    TABLESPACE ts_bus_datos
-    BUILD IMMEDIATE
-    REFRESH COMPLETE ON DEMAND
-AS
-SELECT TO_CHAR(FechaSalida, 'YYYY-MM') AS mes,
-       COUNT(*)                        AS num_viajes,
-       SUM(Precio)                     AS ingresos,
-       COUNT(DISTINCT Matricula)       AS buses_distintos
-FROM Viaje_Particionado
-GROUP BY TO_CHAR(FechaSalida, 'YYYY-MM');
-
-PROMPT ============================================================
-PROMPT Refresco final: la entrega debe dejar las MVs actualizadas
-PROMPT ============================================================
-BEGIN
-    DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C');
-    DBMS_MVIEW.REFRESH('MV_VIAJES_POR_MES', 'C');
-END;
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_resumen_viajes_bus_p3 MINUS SELECT * FROM v_resumen_viajes_bus)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_resumen_viajes_bus MINUS SELECT * FROM mv_resumen_viajes_bus_p3);
+PROMPT --- A4: restauracion y COMMIT ===
+DELETE FROM Viaje WHERE Matricula = '9999-XYZ';
+DELETE FROM Bus   WHERE Matricula = '9999-XYZ';
+COMMIT;
+PROMPT --- A5: nuevo REFRESH y comparacion final ===
+BEGIN DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C'); END;
 /
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_resumen_viajes_bus_p3 MINUS SELECT * FROM v_resumen_viajes_bus)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_resumen_viajes_bus MINUS SELECT * FROM mv_resumen_viajes_bus_p3);
+
+-- -------------------------------------------------------------------------------------------
+-- Prueba B: cambio en RUTA (se inserta una ruta y un viaje que la usa)
+-- -------------------------------------------------------------------------------------------
+PROMPT --- B2: cambio en RUTA + COMMIT ===
+INSERT INTO Ruta (IdRuta, Origen_Destino, TiempoEstimado) VALUES (999, 'Ruta de prueba', 10);
+INSERT INTO Viaje (Matricula, IdRuta, FechaHoraSalida)
+VALUES ('1234-ABC', 999, TIMESTAMP '2026-06-02 09:00:00');
+COMMIT;
+PROMPT La vista ya muestra el grupo nuevo; la MV no:
+SELECT 'vista' AS origen, COUNT(*) AS grupos FROM v_resumen_viajes_bus WHERE IdRuta = 999
+UNION ALL
+SELECT 'MV  ', COUNT(*) FROM mv_resumen_viajes_bus_p3 WHERE IdRuta = 999;
+PROMPT --- B3: REFRESH COMPLETE ===
+BEGIN DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C'); END;
+/
+PROMPT --- B4: restauracion y COMMIT ===
+DELETE FROM Viaje WHERE IdRuta = 999;
+DELETE FROM Ruta  WHERE IdRuta = 999;
+COMMIT;
+PROMPT --- B5: nuevo REFRESH y comparacion final ===
+BEGIN DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C'); END;
+/
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_resumen_viajes_bus_p3 MINUS SELECT * FROM v_resumen_viajes_bus)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_resumen_viajes_bus MINUS SELECT * FROM mv_resumen_viajes_bus_p3);
+
+-- -------------------------------------------------------------------------------------------
+-- Prueba C: cambio en VIAJE (se inserta un viaje nuevo)
+-- -------------------------------------------------------------------------------------------
+PROMPT --- C2: cambio en VIAJE + COMMIT ===
+INSERT INTO Viaje (Matricula, IdRuta, FechaHoraSalida)
+VALUES ('5678-DEF', 101, TIMESTAMP '2026-06-03 10:00:00');
+COMMIT;
+PROMPT La vista ya cuenta un grupo mas; la MV no:
+SELECT 'vista' AS origen, COUNT(*) AS grupos FROM v_resumen_viajes_bus
+UNION ALL
+SELECT 'MV  ', COUNT(*) FROM mv_resumen_viajes_bus_p3;
+PROMPT --- C3: REFRESH COMPLETE ===
+BEGIN DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C'); END;
+/
+PROMPT --- C4: restauracion y COMMIT ===
+DELETE FROM Viaje WHERE FechaHoraSalida = TIMESTAMP '2026-06-03 10:00:00';
+COMMIT;
+PROMPT --- C5: nuevo REFRESH y comparacion final ===
+BEGIN DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C'); END;
+/
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_resumen_viajes_bus_p3 MINUS SELECT * FROM v_resumen_viajes_bus)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_resumen_viajes_bus MINUS SELECT * FROM mv_resumen_viajes_bus_p3);
+
+-- -------------------------------------------------------------------------------------------
+-- Prueba D: cambio en VIAJE_LLEVA_PASAJERO (nuevo pasajero en un viaje)
+-- -------------------------------------------------------------------------------------------
+PROMPT --- D2: cambio en VIAJE_LLEVA_PASAJERO + COMMIT ===
+INSERT INTO Cliente (IdCliente, EmailContacto, TipoCliente) VALUES (70, 'prueba@mv.com', 'PASAJERO');
+INSERT INTO Pasajero (IdCliente, Nombre, Apellidos) VALUES (70, 'Prueba', 'MV');
+INSERT INTO Viaje_Lleva_Pasajero (IdViaje, IdCliente)
+SELECT MIN(IdViaje), 70 FROM Viaje;
+COMMIT;
+PROMPT La vista ya cuenta 2 pasajeros en ese viaje; la MV no:
+SELECT 'vista' AS origen, Total_Pasajeros FROM v_resumen_viajes_bus
+WHERE IdViaje = (SELECT MIN(IdViaje) FROM Viaje)
+UNION ALL
+SELECT 'MV  ', Total_Pasajeros FROM mv_resumen_viajes_bus_p3
+WHERE IdViaje = (SELECT MIN(IdViaje) FROM Viaje);
+PROMPT --- D3: REFRESH COMPLETE ===
+BEGIN DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C'); END;
+/
+PROMPT --- D4: restauracion y COMMIT ===
+DELETE FROM Viaje_Lleva_Pasajero WHERE IdCliente = 70;
+DELETE FROM Pasajero WHERE IdCliente = 70;
+DELETE FROM Cliente  WHERE IdCliente = 70;
+COMMIT;
+PROMPT --- D5: nuevo REFRESH y comparacion final ===
+BEGIN DBMS_MVIEW.REFRESH('MV_RESUMEN_VIAJES_BUS_P3', 'C'); END;
+/
+SELECT 'MV - vista' AS sentido, COUNT(*) AS filas FROM (
+    SELECT * FROM mv_resumen_viajes_bus_p3 MINUS SELECT * FROM v_resumen_viajes_bus)
+UNION ALL
+SELECT 'vista - MV', COUNT(*) FROM (
+    SELECT * FROM v_resumen_viajes_bus MINUS SELECT * FROM mv_resumen_viajes_bus_p3);
 
 PROMPT ============================================================
-PROMPT Estado de las MVs (STALENESS = FRESH tras el refresco) y contenido
+PROMPT Estado final: ambas MVs refrescadas
 PROMPT ============================================================
-SELECT mview_name, staleness, last_refresh_type, last_refresh_date
+SELECT mview_name, staleness, TO_CHAR(last_refresh_date, 'DD-MON-YY HH24:MI:SS') AS ultimo_refresco
 FROM user_mviews
 WHERE mview_name IN ('MV_RESUMEN_VIAJES_BUS_P3', 'MV_VIAJES_POR_MES')
 ORDER BY mview_name;
-
-SELECT * FROM mv_resumen_viajes_bus_p3 ORDER BY IdViaje;
-SELECT mes, num_viajes, ingresos, buses_distintos
-FROM mv_viajes_por_mes ORDER BY mes;
 
 COMMIT;
 
@@ -1536,12 +2146,357 @@ END;
 /
 
 PROMPT ============================================================
+PROMPT T3 - Validacion de regla de negocio: solo buses operativos
+PROMPT ============================================================
+-- Regla con logica adicional a las restricciones declarativas: un viaje solo
+-- puede asignarse a un bus en estado OPERATIVO. La FK garantiza que el bus
+-- existe; el trigger valida ademas su estado y devuelve un error propio.
+CREATE OR REPLACE TRIGGER trg_p4_validar_viaje
+BEFORE INSERT ON Viaje
+FOR EACH ROW
+DECLARE
+    v_estado Bus.Estado%TYPE;
+BEGIN
+    SELECT Estado INTO v_estado FROM Bus WHERE Matricula = :NEW.Matricula;
+
+    IF v_estado <> 'OPERATIVO' THEN
+        RAISE_APPLICATION_ERROR(-20030,
+            'El bus ' || :NEW.Matricula || ' no esta operativo (' || v_estado || ')');
+    END IF;
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        RAISE_APPLICATION_ERROR(-20031,
+            'El bus ' || :NEW.Matricula || ' no existe');
+END;
+/
+
+PROMPT ============================================================
 PROMPT Triggers ET3 creados y estado (deben estar ENABLED)
 PROMPT ============================================================
 SELECT trigger_name, table_name, triggering_event, status
 FROM user_triggers
-WHERE trigger_name LIKE 'TRG_P3%'
+WHERE trigger_name LIKE 'TRG_P3%' OR trigger_name LIKE 'TRG_P4%'
 ORDER BY trigger_name;
+
+COMMIT;
+
+-- ===========================================================================================
+-- ENTREGA 3 - P4_Procesos.sql (P4: procesos almacenados, cursores y pruebas)
+-- Proyecto BDII [[BUSSESS]] - BDII5_BDII_5::BUS
+-- ===========================================================================================
+-- Ejecutar como ALUMNO, despues de Inserts.sql y Triggers.sql, dentro de
+-- Main_ALUMNO.sql.
+--
+-- Seis procesos (F-PL-01 .. F-PL-06), con al menos un procedimiento y una
+-- funcion, y al menos seis cursores distintos (al menos cuatro EXplicitos,
+-- uno de ellos FOR UPDATE + WHERE CURRENT OF):
+--
+--   F-PL-01 fn_p4_ingresos_mes      funcion   cursor implicito (agregado)
+--   F-PL-02 pr_p4_subir_salario     procedimiento  cursor explicito FOR UPDATE
+--   F-PL-03 pr_p4_reasignar_viaje   procedimiento  cursor explicito + SELECT INTO
+--   F-PL-04 pr_p4_informe_flota     procedimiento  cursor explicito + implicito anidado
+--   F-PL-05 pr_p4_consumir_bono     procedimiento  cursor explicito FOR UPDATE
+--   F-PL-06 fn_p4_pasajeros_viaje   funcion   cursor implicito (SELECT INTO)
+--
+-- Cada proceso trata sus excepciones. El bloque anonimo final prueba todos
+-- los procesos: casos validos, casos limite y cursores FOR UPDATE, dejando
+-- los datos restaurados (ROLLBACK) al terminar.
+-- ===========================================================================================
+
+SET ECHO ON;
+SET FEEDBACK ON;
+SET SERVEROUTPUT ON;
+SET LINESIZE 200;
+SET PAGESIZE 200;
+
+-- Limpieza idempotente de procesos previos.
+BEGIN EXECUTE IMMEDIATE 'DROP FUNCTION fn_p4_ingresos_mes';  EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP FUNCTION fn_p4_pasajeros_viaje'; EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP PROCEDURE pr_p4_subir_salario'; EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP PROCEDURE pr_p4_reasignar_viaje'; EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP PROCEDURE pr_p4_informe_flota'; EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+BEGIN EXECUTE IMMEDIATE 'DROP PROCEDURE pr_p4_consumir_bono'; EXCEPTION WHEN OTHERS THEN NULL; END;
+/
+
+-- ===========================================================================================
+-- F-PL-01 · fn_p4_ingresos_mes · funcion
+-- Cursor implicito: agregado SQL sobre Viaje_Particionado.
+-- ===========================================================================================
+CREATE OR REPLACE FUNCTION fn_p4_ingresos_mes (p_mes IN VARCHAR2) RETURN NUMBER IS
+    v_total NUMBER;
+BEGIN
+    SELECT NVL(SUM(Precio), 0)
+      INTO v_total
+      FROM Viaje_Particionado
+     WHERE TO_CHAR(FechaSalida, 'YYYY-MM') = p_mes;
+
+    RETURN v_total;
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        RETURN 0;
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('fn_p4_ingresos_mes: ' || SQLERRM);
+        RETURN NULL;
+END;
+/
+
+-- ===========================================================================================
+-- F-PL-02 · pr_p4_subir_salario · procedimiento
+-- Cursor EXPLICITO con FOR UPDATE y UPDATE ... WHERE CURRENT OF.
+-- Mantiene la transaccion abierta hasta terminar el recorrido (la cierra
+-- quien invoca: el bloque de pruebas hace ROLLBACK).
+-- ===========================================================================================
+CREATE OR REPLACE PROCEDURE pr_p4_subir_salario (
+    p_empleado IN  NUMBER,
+    p_pct      IN  NUMBER,
+    p_nuevo    OUT NUMBER
+) IS
+    CURSOR c_empleado IS
+        SELECT NumEmpleado, Salario
+          FROM Empleado
+         WHERE NumEmpleado = p_empleado
+           FOR UPDATE;
+    v_encontrado BOOLEAN := FALSE;
+BEGIN
+    p_nuevo := NULL;
+
+    IF p_pct <= 0 THEN
+        RAISE_APPLICATION_ERROR(-20020, 'El porcentaje debe ser positivo');
+    END IF;
+
+    FOR r IN c_empleado LOOP
+        v_encontrado := TRUE;
+        p_nuevo := ROUND(r.Salario * (1 + p_pct / 100), 2);
+        UPDATE Empleado
+           SET Salario = p_nuevo
+         WHERE CURRENT OF c_empleado;
+    END LOOP;
+
+    IF NOT v_encontrado THEN
+        RAISE NO_DATA_FOUND;
+    END IF;
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        DBMS_OUTPUT.PUT_LINE('pr_p4_subir_salario: el empleado ' || p_empleado || ' no existe');
+        RAISE;
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('pr_p4_subir_salario: ' || SQLERRM);
+        RAISE;
+END;
+/
+
+-- ===========================================================================================
+-- F-PL-03 · pr_p4_reasignar_viaje · procedimiento
+-- Cursores: EXPLICITO c_viajes_bus + implicito (SELECT INTO).
+-- ===========================================================================================
+CREATE OR REPLACE PROCEDURE pr_p4_reasignar_viaje (
+    p_id_viaje  IN  NUMBER,
+    p_matricula IN  VARCHAR2,
+    p_msg       OUT VARCHAR2
+) IS
+    CURSOR c_viajes_bus IS
+        SELECT IdViaje
+          FROM Viaje
+         WHERE Matricula = p_matricula;
+    v_matricula_old Viaje.Matricula%TYPE;
+    v_estado        Bus.Estado%TYPE;
+    v_n             NUMBER := 0;
+BEGIN
+    SELECT Matricula INTO v_matricula_old FROM Viaje WHERE IdViaje = p_id_viaje;
+    SELECT Estado    INTO v_estado           FROM Bus   WHERE Matricula = p_matricula;
+
+    IF v_estado <> 'OPERATIVO' THEN
+        RAISE_APPLICATION_ERROR(-20021, 'El bus ' || p_matricula || ' no esta operativo (' || v_estado || ')');
+    END IF;
+
+    UPDATE Viaje SET Matricula = p_matricula WHERE IdViaje = p_id_viaje;
+
+    FOR r IN c_viajes_bus LOOP
+        v_n := v_n + 1;
+    END LOOP;
+
+    p_msg := 'OK: viaje ' || p_id_viaje || ' pasa de ' || v_matricula_old ||
+             ' a ' || p_matricula || ' (viajes del bus: ' || v_n || ')';
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        p_msg := 'ERROR: no existe el viaje ' || p_id_viaje || ' o el bus ' || p_matricula;
+    WHEN OTHERS THEN
+        p_msg := 'ERROR: ' || SQLERRM;
+END;
+/
+
+-- ===========================================================================================
+-- F-PL-04 · pr_p4_informe_flota · procedimiento
+-- Cursor EXPLICITO sobre Bus y cursor implicito anidado por cada bus.
+-- ===========================================================================================
+CREATE OR REPLACE PROCEDURE pr_p4_informe_flota IS
+    CURSOR c_buses IS
+        SELECT Matricula, Estado, plaza
+          FROM Bus
+         ORDER BY Matricula;
+    v_viajes NUMBER;
+BEGIN
+    DBMS_OUTPUT.PUT_LINE('Informe de flota (bus / estado / plazas / viajes):');
+    FOR b IN c_buses LOOP
+        SELECT COUNT(*) INTO v_viajes FROM Viaje WHERE Matricula = b.Matricula;
+        DBMS_OUTPUT.PUT_LINE('  ' || RPAD(b.Matricula, 10) || ' ' ||
+                             RPAD(b.Estado, 18) || ' ' || b.plaza || ' plazas, ' ||
+                             v_viajes || ' viajes');
+    END LOOP;
+EXCEPTION
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('pr_p4_informe_flota: ' || SQLERRM);
+END;
+/
+
+-- ===========================================================================================
+-- F-PL-05 · pr_p4_consumir_bono · procedimiento
+-- Cursor EXPLICITO FOR UPDATE + WHERE CURRENT OF.
+-- ===========================================================================================
+CREATE OR REPLACE PROCEDURE pr_p4_consumir_bono (
+    p_id_cliente IN NUMBER,
+    p_num_bono   IN NUMBER,
+    p_importe    IN NUMBER,
+    p_saldo      OUT NUMBER
+) IS
+    CURSOR c_bono IS
+        SELECT Saldo
+          FROM Bono
+         WHERE IdCliente = p_id_cliente
+           AND NumBono = p_num_bono
+           FOR UPDATE;
+    v_encontrado BOOLEAN := FALSE;
+BEGIN
+    p_saldo := NULL;
+
+    IF p_importe <= 0 THEN
+        RAISE_APPLICATION_ERROR(-20022, 'El importe debe ser positivo');
+    END IF;
+
+    FOR r IN c_bono LOOP
+        v_encontrado := TRUE;
+        IF r.Saldo < p_importe THEN
+            RAISE_APPLICATION_ERROR(-20023, 'Saldo insuficiente: ' || r.Saldo || ' < ' || p_importe);
+        END IF;
+        UPDATE Bono SET Saldo = Saldo - p_importe WHERE CURRENT OF c_bono;
+        p_saldo := r.Saldo - p_importe;
+    END LOOP;
+
+    IF NOT v_encontrado THEN
+        RAISE NO_DATA_FOUND;
+    END IF;
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        DBMS_OUTPUT.PUT_LINE('pr_p4_consumir_bono: no existe el bono ' || p_id_cliente || '/' || p_num_bono);
+        RAISE;
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('pr_p4_consumir_bono: ' || SQLERRM);
+        RAISE;
+END;
+/
+
+-- ===========================================================================================
+-- F-PL-06 · fn_p4_pasajeros_viaje · funcion
+-- Cursor implicito (SELECT INTO).
+-- ===========================================================================================
+CREATE OR REPLACE FUNCTION fn_p4_pasajeros_viaje (p_id_viaje IN NUMBER) RETURN NUMBER IS
+    v_n NUMBER;
+BEGIN
+    SELECT COUNT(*)
+      INTO v_n
+      FROM Viaje_Lleva_Pasajero
+     WHERE IdViaje = p_id_viaje;
+    RETURN v_n;
+EXCEPTION
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('fn_p4_pasajeros_viaje: ' || SQLERRM);
+        RETURN NULL;
+END;
+/
+
+-- ===========================================================================================
+-- PRUEBAS DE LOS SEIS PROCESOS (bloque anonimo)
+-- Cada caso se identifica con su etiqueta F-PL-0x. Los cambios se anulan con
+-- ROLLBACK al final de cada grupo: la base queda como estaba.
+-- ===========================================================================================
+PROMPT ============================================================
+PROMPT Pruebas de los procesos (F-PL-01 .. F-PL-06)
+PROMPT ============================================================
+DECLARE
+    v_num   NUMBER;
+    v_msg   VARCHAR2(400);
+    v_sal   NUMBER;
+    v_saldo NUMBER;
+    v_id    NUMBER;
+BEGIN
+    -- F-PL-01: caso valido y caso sin filas.
+    v_num := fn_p4_ingresos_mes('2026-03');
+    DBMS_OUTPUT.PUT_LINE('F-PL-01 ingresos 2026-03 = ' || v_num);
+    v_num := fn_p4_ingresos_mes('1900-01');
+    DBMS_OUTPUT.PUT_LINE('F-PL-01 ingresos 1900-01 (sin filas) = ' || v_num);
+
+    -- F-PL-02: caso valido (con comprobacion antes/despues) y caso de excepcion.
+    SELECT Salario INTO v_sal FROM Empleado WHERE NumEmpleado = 1;
+    DBMS_OUTPUT.PUT_LINE('F-PL-02 salario antes = ' || v_sal);
+    pr_p4_subir_salario(1, 10, v_num);
+    DBMS_OUTPUT.PUT_LINE('F-PL-02 salario despues = ' || v_num);
+    ROLLBACK;
+    BEGIN
+        pr_p4_subir_salario(9999, 10, v_num);
+        DBMS_OUTPUT.PUT_LINE('F-PL-02 ERROR: no se lanzo la excepcion');
+    EXCEPTION
+        WHEN OTHERS THEN
+            DBMS_OUTPUT.PUT_LINE('F-PL-02 caso limite OK: empleado inexistente rechazado');
+    END;
+
+    -- F-PL-03: caso valido y caso rechazado (bus inexistente).
+    SELECT MIN(IdViaje) INTO v_id FROM Viaje;
+    pr_p4_reasignar_viaje(v_id, '5678-DEF', v_msg);
+    DBMS_OUTPUT.PUT_LINE('F-PL-03 ' || v_msg);
+    pr_p4_reasignar_viaje(v_id, '0000-XXX', v_msg);
+    DBMS_OUTPUT.PUT_LINE('F-PL-03 ' || v_msg);
+    ROLLBACK;
+
+    -- F-PL-04: informe (cursor explicito + implicito anidado).
+    pr_p4_informe_flota;
+
+    -- F-PL-05: caso valido, saldo insuficiente y bono inexistente.
+    pr_p4_consumir_bono(50, 1, 10, v_saldo);
+    DBMS_OUTPUT.PUT_LINE('F-PL-05 saldo tras consumir 10 = ' || v_saldo);
+    BEGIN
+        pr_p4_consumir_bono(50, 1, 10000, v_saldo);
+    EXCEPTION
+        WHEN OTHERS THEN
+            DBMS_OUTPUT.PUT_LINE('F-PL-05 caso limite OK: saldo insuficiente rechazado');
+    END;
+    BEGIN
+        pr_p4_consumir_bono(12345, 99, 1, v_saldo);
+    EXCEPTION
+        WHEN OTHERS THEN
+            DBMS_OUTPUT.PUT_LINE('F-PL-05 caso limite OK: bono inexistente rechazado');
+    END;
+    ROLLBACK;
+
+    -- F-PL-06: funcion con cursor implicito.
+    SELECT MIN(IdViaje) INTO v_id FROM Viaje;
+    DBMS_OUTPUT.PUT_LINE('F-PL-06 pasajeros del viaje ' || v_id || ' = ' || fn_p4_pasajeros_viaje(v_id));
+
+    DBMS_OUTPUT.PUT_LINE('Pruebas P4 terminadas: datos restaurados con ROLLBACK');
+END;
+/
+
+PROMPT Procesos y funciones almacenados (deben estar VALID):
+SELECT object_name, object_type, status
+FROM user_objects
+WHERE object_name IN ('FN_P4_INGRESOS_MES', 'FN_P4_PASAJEROS_VIAJE',
+                      'PR_P4_SUBIR_SALARIO', 'PR_P4_REASIGNAR_VIAJE',
+                      'PR_P4_INFORME_FLOTA', 'PR_P4_CONSUMIR_BONO')
+ORDER BY object_name;
 
 COMMIT;
 
