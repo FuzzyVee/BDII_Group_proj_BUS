@@ -174,6 +174,23 @@ END;
 INSERT INTO Billete (CodBillete, Matricula_Bus) VALUES (9001, '1234-ABC');
 INSERT INTO Billete (CodBillete, Matricula_Bus) VALUES (9002, '5678-DEF');
 
+-- -------------------------------------------------------------------------------------------
+-- VOLUMEN PARA EL ANALISIS P3
+-- El enunciado exige "al menos una tabla de detalle utilizada en el analisis
+-- con 10.000 filas". Se cargan 10.000 viajes extra en Viaje (tabla de detalle
+-- de la ficha I1) de forma REPETIBLE: mismo INSERT..SELECT determinista en
+-- cada reconstruccion de la carga (2 buses alternos, fechas repartidas entre
+-- 2025 y 2026 para poder filtrar pocas o muchas filas).
+-- -------------------------------------------------------------------------------------------
+INSERT INTO Viaje (Matricula, IdRuta, FechaHoraSalida)
+SELECT CASE WHEN MOD(LEVEL, 2) = 0 THEN '1234-ABC' ELSE '5678-DEF' END,
+       101,
+       TIMESTAMP '2025-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL * 30, 'MINUTE')
+FROM dual
+CONNECT BY LEVEL <= 10000;
+
+SELECT COUNT(*) AS viajes_totales FROM Viaje;
+
 INSERT INTO Mecanico_Repara_Bus (NumEmpleado_Mecanico, Matricula_Bus, FechaReparacion)
 VALUES (4, '1234-ABC', TIMESTAMP '2026-01-20 09:00:00');
 
